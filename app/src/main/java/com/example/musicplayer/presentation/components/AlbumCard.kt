@@ -18,6 +18,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.musicplayer.domain.model.Album
 
+/** Constant card shape, shared by every grid cell. */
+private val AlbumCardShape = RoundedCornerShape(14.dp)
+
 /**
  * Grid card for an [Album]: artwork tile, title, artist, and track count.
  *
@@ -36,7 +39,7 @@ fun AlbumCard(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
         ),
-        shape = RoundedCornerShape(14.dp),
+        shape = AlbumCardShape,
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             ArtworkImage(

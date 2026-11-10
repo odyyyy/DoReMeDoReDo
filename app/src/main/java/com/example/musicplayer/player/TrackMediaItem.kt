@@ -63,7 +63,11 @@ internal fun Track.toMediaItem(): MediaItem {
         if (!fullArtworkUri.isNullOrBlank()) {
             putString(EXTRA_FULL_ARTWORK_URI, fullArtworkUri)
         }
-        putLong(EXTRA_CUE_START_OFFSET_MS, cueStartOffsetMs)
+        // Omitted for regular tracks: the extra is only meaningful for a CUE
+        // split, and adding it to every item allocates a bundle key even for the
+        // thousands of ordinary tracks a large queue can hold. `isCueSplit`
+        // still recognises split tracks by their `#cue/` media ID.
+        if (cueStartOffsetMs > 0L) putLong(EXTRA_CUE_START_OFFSET_MS, cueStartOffsetMs)
     }
     if (!extras.isEmpty()) metadata.setExtras(extras)
 

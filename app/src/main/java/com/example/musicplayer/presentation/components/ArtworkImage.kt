@@ -11,13 +11,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
-import java.net.URLDecoder
 
 /**
  * Token that changes whenever the library was rescanned and its stored artwork
@@ -41,9 +41,11 @@ fun ArtworkImage(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 8.dp,
     textStyle: TextStyle = MaterialTheme.typography.titleMedium,
+    // Passed explicitly by lazy list rows so they do not read the colour scheme
+    // per item; every other caller can keep the themed default.
+    backgroundColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
 ) {
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
-    val backgroundColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val artworkRevision = LocalArtworkRevision.current
 
     // A corrupt or missing artwork file must fall back to the neutral tile
@@ -82,8 +84,8 @@ fun ArtworkImage(
  * Extracts a concise audio format label (e.g. "MP3", "FLAC", "OGG") from a URI or title.
  */
 internal fun extractAudioFormat(uriString: String, title: String? = null): String {
-    val decoded = runCatching { URLDecoder.decode(uriString, "UTF-8") }.getOrDefault(uriString)
-    val uriExt = decoded.substringBefore('?').substringAfterLast('.', "").trim().lowercase()
+    val uriPath = uriString.substringBefore('?')
+    val uriExt = uriPath.substringAfterLast('.', "").trim().lowercase()
     if (uriExt in SUPPORTED_FORMATS) return uriExt.uppercase()
 
     if (title != null) {
@@ -91,7 +93,7 @@ internal fun extractAudioFormat(uriString: String, title: String? = null): Strin
         if (titleExt in SUPPORTED_FORMATS) return titleExt.uppercase()
     }
 
-    val lowerUri = decoded.lowercase()
+    val lowerUri = uriPath.lowercase()
     for (fmt in SUPPORTED_FORMAT_LIST) {
         if (lowerUri.contains(".$fmt")) return fmt.uppercase()
     }

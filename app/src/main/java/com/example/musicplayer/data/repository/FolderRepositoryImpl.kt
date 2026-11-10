@@ -75,6 +75,11 @@ class FolderRepositoryImpl @Inject constructor(
             return false
         }
 
+        // The persisted grant already decides the result (`canRead || persisted`),
+        // so it is checked first and short-circuits. That matters on startup: the
+        // DocumentFile probe below costs two content-provider round-trips, and the
+        // library screen waits for this check before it shows any tracks. In the
+        // normal case (a folder picked with a persistable grant) it never runs.
         val persisted = try {
             context.contentResolver.persistedUriPermissions.any {
                 it.uri == uri && it.isReadPermission
@@ -82,6 +87,7 @@ class FolderRepositoryImpl @Inject constructor(
         } catch (e: Exception) {
             false
         }
+        if (persisted) return true
 
         val docFile = try {
             DocumentFile.fromTreeUri(context, uri)
@@ -89,8 +95,7 @@ class FolderRepositoryImpl @Inject constructor(
             null
         }
 
-        val canRead = docFile?.exists() == true && docFile.canRead()
-        return canRead || persisted
+        return docFile?.exists() == true && docFile.canRead()
     }
 
     private fun takePersistablePermission(uri: Uri) {

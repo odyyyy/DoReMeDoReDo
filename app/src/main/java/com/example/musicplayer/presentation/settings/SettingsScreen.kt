@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -52,7 +53,13 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val tracksState by viewModel.tracksUiState.collectAsStateWithLifecycle()
-    val selectFolder = rememberFolderPicker(viewModel::onFolderSelected)
+
+    // Stable wrappers so the folder cards are not invalidated by a fresh method
+    // reference on every recomposition of the tab.
+    val onFolderSelected = remember(viewModel) { viewModel::onFolderSelected }
+    val onClearFolder = remember(viewModel) { viewModel::onClearFolder }
+    val onRescan = remember(viewModel) { viewModel::rescanCurrentFolder }
+    val selectFolder = rememberFolderPicker(onFolderSelected)
 
     Column(
         modifier = modifier
@@ -90,14 +97,14 @@ fun SettingsScreen(
                     isAccessRevoked = true,
                     folderDisplayName = state.displayName,
                     onSelectFolderClicked = selectFolder,
-                    onClearFolderClicked = viewModel::onClearFolder,
+                    onClearFolderClicked = onClearFolder,
                 )
 
                 is LibraryUiState.Ready -> Column(modifier = Modifier.fillMaxSize()) {
                     FolderCard(
                         state = state,
                         onChangeFolderClicked = selectFolder,
-                        onRescanClicked = viewModel::rescanCurrentFolder,
+                        onRescanClicked = onRescan,
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))

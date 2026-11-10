@@ -5,7 +5,10 @@ package com.example.musicplayer.domain.model
  *
  * @property uri String representation of the Storage Access Framework tree URI.
  * @property displayName Human-readable display name of the selected folder.
- * @property isAccessPersisted Whether read access to this URI was persisted.
+ * @property isAccessPersisted Result of the read-access check performed when the
+ *   folder settings were read: either a persisted read grant exists or the tree
+ *   document is readable right now. It is a snapshot of the check, so callers do
+ *   not have to repeat the (content-provider backed) verification.
  */
 data class SelectedFolder(
     val uri: String,

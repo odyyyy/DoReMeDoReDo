@@ -58,6 +58,10 @@ import androidx.compose.material3.Surface
 private val QueueRowHeight = 68.dp
 private val QueueRowSpacing = 6.dp
 
+/** Constant shapes, shared by every row instead of allocated per recomposition. */
+private val QueueRowShape = RoundedCornerShape(12.dp)
+private val FormatBadgeShape = RoundedCornerShape(4.dp)
+
 /**
  * Queue screen: the player's playlist in order, with the current item
  * highlighted.
@@ -78,6 +82,12 @@ fun QueueScreen(
     val listState = rememberLazyListState()
     var initialScrollDone by remember { mutableStateOf(false) }
 
+    // Stable action wrappers: method references allocate on every composition,
+    // which would invalidate the list and every visible row on any change.
+    val onSelect = remember(viewModel) { viewModel::onSelect }
+    val onMove = remember(viewModel) { viewModel::onMove }
+    val onRemove = remember(viewModel) { viewModel::onRemove }
+
     // Bring the playing item into view once, when the queue first arrives.
     LaunchedEffect(queue.currentIndex, queue.size) {
         if (!initialScrollDone && queue.currentIndex >= 0 && queue.items.isNotEmpty()) {
@@ -89,7 +99,6 @@ fun QueueScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 16.dp),
     ) {
         Spacer(modifier = Modifier.height(8.dp))
@@ -131,9 +140,9 @@ fun QueueScreen(
                 listState = listState,
                 isPlaying = isPlaying,
                 canReorder = !shuffleModeEnabled,
-                onSelect = viewModel::onSelect,
-                onMove = viewModel::onMove,
-                onRemove = viewModel::onRemove,
+                onSelect = onSelect,
+                onMove = onMove,
+                onRemove = onRemove,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -210,12 +219,16 @@ private fun QueueList(
             contentType = { _, _ -> "queueItem" },
         ) { index, item ->
             val isDragging = index == draggingIndex
+            val isCurrent = index == queue.currentIndex
             val handleSelect = remember(index, onSelect) { { onSelect(index) } }
             val handleRemove = remember(index, onRemove) { { onRemove(index) } }
             QueueRow(
                 item = item,
-                isCurrent = index == queue.currentIndex,
-                isPlaying = isPlaying,
+                isCurrent = isCurrent,
+                // Only the current row draws a state icon, so a play/pause
+                // change must not look like a parameter change on every visible
+                // row and re-compose the whole list.
+                isPlaying = isCurrent && isPlaying,
                 isDragging = isDragging,
                 onSelect = handleSelect,
                 onRemove = handleRemove,
@@ -272,7 +285,7 @@ private fun QueueRow(
         modifier = modifier
             .fillMaxWidth()
             .height(QueueRowHeight)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(QueueRowShape)
             .background(
                 when {
                     isCurrent -> colors.primary.copy(alpha = 0.12f)
@@ -295,6 +308,10 @@ private fun QueueRow(
 
         val format = remember(item.uri, item.title) {
             extractAudioFormat(item.uri, item.title)
+        }
+
+        val durationLabel = remember(item.durationMs) {
+            formatDuration(item.durationMs)
         }
 
         ArtworkImage(
@@ -325,7 +342,7 @@ private fun QueueRow(
 
                 Surface(
                     color = colors.primary.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = FormatBadgeShape,
                 ) {
                     Text(
                         text = format,
@@ -367,7 +384,7 @@ private fun QueueRow(
         }
 
         Text(
-            text = formatDuration(item.durationMs),
+            text = durationLabel,
             style = MaterialTheme.typography.labelMedium,
             color = colors.onSurfaceVariant,
         )

@@ -3,15 +3,17 @@ package com.example.musicplayer.presentation.library
 import com.example.musicplayer.domain.model.Track
 import com.example.musicplayer.domain.model.TrackSort
 import com.example.musicplayer.domain.usecase.filterAndSortTracks
+import com.example.musicplayer.presentation.components.TrackRowUi
+import com.example.musicplayer.presentation.components.toTrackRowUi
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.FlowPreview
 
 /**
  * UI state of the Tracks list, kept separate from the folder/scan lifecycle
@@ -28,13 +30,24 @@ sealed interface TracksUiState {
     /**
      * The library is loaded and the current search/sort has been applied.
      *
-     * @property tracks Result of filtering + sorting, ready for the list.
+     * Deliberately *not* a data class: every instance is a freshly computed
+     * projection, and structural equality over thousands of rows would cost far
+     * more than the identity check that a `StateFlow`, a `stateIn` cache or a
+     * Compose parameter comparison actually needs. Identity equality also makes
+     * `MutableStateFlow` accept a recomputed projection without walking it
+     * twice.
+     *
+     * @property tracks Result of filtering + sorting, used as the playback queue
+     *   when a row is tapped. Never read by the list itself.
+     * @property rows Display models of [tracks], in the same order: the list
+     *   draws these directly, so a visible row does no string work.
      * @property totalTracks Size of the whole indexed library.
      * @property query Debounced search input the list was filtered with.
      * @property sort Active sort order.
      */
-    data class Ready(
+    class Ready(
         val tracks: List<Track>,
+        val rows: List<TrackRowUi>,
         val totalTracks: Int,
         val query: String,
         val sort: TrackSort,
@@ -57,9 +70,9 @@ const val SEARCH_DEBOUNCE_MS = 300L
  *   initial library appears without waiting.
  * - Explicit [sort] changes apply immediately (the debounce only gates the
  *   query stage of the `combine`).
- * - Filtering/sorting and the Room-to-domain mapping run on [dispatcher]
- *   rather than the main thread; a failing source is surfaced as
- *   [TracksUiState.Error] instead of crashing the stream.
+ * - Filtering, sorting, and the row projections (format badge, duration label)
+ *   run on [dispatcher] rather than the main thread; a failing source is
+ *   surfaced as [TracksUiState.Error] instead of crashing the stream.
  */
 @OptIn(FlowPreview::class) // debounce() is still marked preview.
 fun buildTracksUiState(
@@ -70,14 +83,17 @@ fun buildTracksUiState(
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ): Flow<TracksUiState> {
     // Explicit type: R must widen to TracksUiState so .catch can emit Error.
+    val rowCache = RowProjectionCache()
     val state: Flow<TracksUiState> = combine(
         tracks,
         searchQuery.debounce { if (it.isBlank()) 0L else SEARCH_DEBOUNCE_MS },
         sort,
         shuffleSeed,
     ) { allTracks, query, activeSort, seed ->
+        val visible = filterAndSortTracks(allTracks, query, activeSort, seed)
         TracksUiState.Ready(
-            tracks = filterAndSortTracks(allTracks, query, activeSort, seed),
+            tracks = visible,
+            rows = rowCache.rowsFor(library = allTracks, visible = visible),
             totalTracks = allTracks.size,
             query = query,
             sort = activeSort,
@@ -88,4 +104,43 @@ fun buildTracksUiState(
         .catch { throwable ->
             emit(TracksUiState.Error(throwable.message ?: "Unknown error while loading tracks"))
         }
+}
+
+/**
+ * Reuses track display models across search/sort emissions.
+ *
+ * Filtering changes which rows are visible and sorting changes their order, but
+ * neither changes what a row looks like: without this cache every keystroke and
+ * every sort change would rebuild the format badge and duration label for the
+ * whole library again. The models are built once per Room emission (the
+ * [library] instance changes) and then only reordered.
+ *
+ * Confined to the flow's own collector: [buildTracksUiState] runs this on a
+ * single dispatcher and emissions are processed sequentially, so no locking is
+ * needed. The cache holds one small model per indexed track - the same objects a
+ * full, unfiltered list would retain anyway.
+ */
+private class RowProjectionCache {
+    private var cachedLibrary: List<Track>? = null
+    private var fullRows: List<TrackRowUi> = emptyList()
+    private val rowsByUri = HashMap<String, TrackRowUi>()
+
+    fun rowsFor(library: List<Track>, visible: List<Track>): List<TrackRowUi> {
+        if (cachedLibrary !== library) {
+            cachedLibrary = library
+            rowsByUri.clear()
+            val rows = ArrayList<TrackRowUi>(library.size)
+            for (track in library) {
+                val row = track.toTrackRowUi()
+                rowsByUri[track.uri] = row
+                rows += row
+            }
+            fullRows = rows
+        }
+        // The default view (no query, title order) is already in library order,
+        // so `filterAndSortTracks` hands back the library instance itself and
+        // the prebuilt list can be returned without touching it again.
+        if (visible === library) return fullRows
+        return visible.map { track -> rowsByUri[track.uri] ?: track.toTrackRowUi() }
+    }
 }

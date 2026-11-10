@@ -59,6 +59,9 @@ import androidx.room.PrimaryKey
         Index(value = ["title"]),
         Index(value = ["artist"]),
         Index(value = ["album"]),
+        // Used when opening an album: without it every album open scans the
+        // whole library.
+        Index(value = ["albumId"]),
         Index(value = ["dateAdded"]),
     ],
 )

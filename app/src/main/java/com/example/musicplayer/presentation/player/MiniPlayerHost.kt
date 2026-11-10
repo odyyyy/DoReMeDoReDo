@@ -2,6 +2,7 @@ package com.example.musicplayer.presentation.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,11 +28,17 @@ fun MiniPlayerHost(
     val progress = viewModel.progress.collectAsStateWithLifecycle()
     val miniPlayerState = state ?: return
 
+    // Stable wrappers: the panel sits in the app-level Scaffold, so it is
+    // recomposed together with the current destination; fresh method references
+    // here would invalidate it on every unrelated navigation change.
+    val onTogglePlayPause = remember(viewModel) { viewModel::onTogglePlayPause }
+    val onNext = remember(viewModel) { viewModel::onNext }
+
     MiniPlayer(
         state = miniPlayerState,
         onOpenNowPlaying = onOpenNowPlaying,
-        onTogglePlayPause = viewModel::onTogglePlayPause,
-        onNext = viewModel::onNext,
+        onTogglePlayPause = onTogglePlayPause,
+        onNext = onNext,
         modifier = modifier,
         // Deferred read: only the thin progress line recomposes per tick.
         progress = { progress.value },

@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -104,6 +105,43 @@ class TracksUiStateTest {
         assertEquals(listOf("Alpha"), ready.tracks.map { it.title })
         assertTrue(ready.isFiltered)
         assertEquals(2, ready.totalTracks)
+    }
+
+    @Test
+    fun `row models are reused when the search query changes`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val query = MutableStateFlow("")
+        val results = mutableListOf<TracksUiState>()
+
+        backgroundScope.launch(dispatcher) {
+            buildTracksUiState(
+                tracks = flowOf(
+                    listOf(
+                        track("uri://1", "Alpha"),
+                        track("uri://2", "Beta"),
+                    ),
+                ),
+                searchQuery = query,
+                sort = MutableStateFlow(TrackSort.TITLE),
+                dispatcher = dispatcher,
+            ).collect { results.add(it) }
+        }
+
+        advanceTimeBy(1)
+        runCurrent()
+
+        val initial = results.single() as TracksUiState.Ready
+        assertEquals(listOf("Alpha", "Beta"), initial.rows.map { it.title })
+
+        query.value = "alpha"
+        advanceTimeBy(SEARCH_DEBOUNCE_MS + 100)
+        runCurrent()
+
+        val filtered = results.last() as TracksUiState.Ready
+        assertEquals(listOf("Alpha"), filtered.rows.map { it.title })
+        // Same library emission, so the matching row must be the very same
+        // display model: only the visible subset changed, not the row content.
+        assertSame(initial.rows[0], filtered.rows[0])
     }
 
     @Test

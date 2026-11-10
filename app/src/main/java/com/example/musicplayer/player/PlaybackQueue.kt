@@ -41,4 +41,14 @@ data class PlaybackQueue(
      */
     fun playlistIndexAt(displayIndex: Int): Int =
         playlistIndices.getOrNull(displayIndex) ?: displayIndex
+
+    /**
+     * Same queue with a different current item.
+     *
+     * The list instances are shared, so following playback from track to track
+     * does not rebuild (or re-allocate) a projection of the whole playlist. This
+     * is what keeps queue changes O(1) on a queue that holds a whole library.
+     */
+    fun withCurrentIndex(index: Int): PlaybackQueue =
+        if (currentIndex == index) this else copy(currentIndex = index)
 }

@@ -35,10 +35,14 @@ import androidx.room.RoomDatabase
  * Version 6 adds `TrackEntity.cueStartOffsetMs` (defaults to `0`) so playback of
  * a track split from a single-file CUE sheet can seek to its start offset.
  * Existing rows stay readable and play from the beginning until rescanned.
+ *
+ * Version 7 adds an index on `albumId`. Album details filter that column, so
+ * without the index every album open scanned the entire library. Only an index
+ * is added; no stored data changes.
  */
 @Database(
     entities = [TrackEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
@@ -46,6 +50,7 @@ import androidx.room.RoomDatabase
         AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
         AutoMigration(from = 5, to = 6),
+        AutoMigration(from = 6, to = 7),
     ],
 )
 abstract class AppDatabase : RoomDatabase() {
