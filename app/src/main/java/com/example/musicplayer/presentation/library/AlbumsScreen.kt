@@ -34,14 +34,27 @@ fun AlbumsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val albumsState by viewModel.albumsUiState.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val queueSize by viewModel.queueSize.collectAsStateWithLifecycle()
+    // Deferred to the search bar: typing must not re-compose the album grid.
+    val searchQuery = viewModel.searchQuery.collectAsStateWithLifecycle()
+    val queueSize = viewModel.queueSize.collectAsStateWithLifecycle()
+
+    // Stable action wrappers: a fresh method reference per recomposition would
+    // invalidate every child (and the visible album cards) while typing.
+    val onFolderSelected = remember(viewModel) { viewModel::onFolderSelected }
+    val onClearFolder = remember(viewModel) { viewModel::onClearFolder }
+    val onRescan = remember(viewModel) { viewModel::rescanCurrentFolder }
+    val onQueryChange = remember(viewModel) { viewModel::onSearchQueryChange }
+    val onSortChange = remember(viewModel) { viewModel::onSortChange }
+    val onOpenAlbum = remember(onAlbumSelected) {
+        { album: Album -> onAlbumSelected(album.id) }
+    }
+    val deferredQuery = remember(searchQuery) { { searchQuery.value } }
 
     LibraryGate(
         state = uiState,
-        onFolderSelected = viewModel::onFolderSelected,
-        onClearFolder = viewModel::onClearFolder,
-        onRescan = viewModel::rescanCurrentFolder,
+        onFolderSelected = onFolderSelected,
+        onClearFolder = onClearFolder,
+        onRescan = onRescan,
     ) { ready ->
         Column(
             modifier = modifier
@@ -53,7 +66,7 @@ fun AlbumsScreen(
             LibraryTopBar(
                 title = "Albums",
                 subtitle = albumsSubtitle(albumsState, ready.isScanning),
-                queueSize = queueSize,
+                queueSize = { queueSize.value },
                 onOpenQueue = onOpenQueue,
             )
 
@@ -61,10 +74,10 @@ fun AlbumsScreen(
 
             // Albums are filtered by the same search field as the track list.
             SearchAndSortBar(
-                query = searchQuery,
-                onQueryChange = viewModel::onSearchQueryChange,
+                query = deferredQuery,
+                onQueryChange = onQueryChange,
                 sort = TrackSort.TITLE,
-                onSortChange = viewModel::onSortChange,
+                onSortChange = onSortChange,
                 showSort = false,
             )
 
@@ -73,8 +86,8 @@ fun AlbumsScreen(
             AlbumsBody(
                 albumsState = albumsState,
                 isScanning = ready.isScanning,
-                onAlbumSelected = { album -> onAlbumSelected(album.id) },
-                onRescan = viewModel::rescanCurrentFolder,
+                onAlbumSelected = onOpenAlbum,
+                onRescan = onRescan,
                 modifier = Modifier.weight(1f),
             )
         }

@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.musicplayer.domain.model.Track
 import com.example.musicplayer.domain.usecase.GetAlbumDetailUseCase
+import com.example.musicplayer.presentation.components.toTrackRowUi
 import com.example.musicplayer.presentation.library.PlaybackHighlight
 import com.example.musicplayer.player.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -41,6 +42,9 @@ class AlbumViewModel @Inject constructor(
                 AlbumUiState.Ready(
                     album = detail.album,
                     tracks = detail.tracks,
+                    // Built here (the flow runs on Dispatchers.Default) instead of
+                    // during the row composition.
+                    rows = detail.tracks.map { it.toTrackRowUi() },
                     totalDurationMs = detail.tracks.sumOf { it.durationMs },
                 )
             }
@@ -74,10 +78,9 @@ class AlbumViewModel @Inject constructor(
             initialValue = null,
         )
 
-    fun onTrackSelected(track: Track) {
+    fun onTrackSelected(index: Int) {
         val ready = uiState.value as? AlbumUiState.Ready ?: return
-        val index = ready.tracks.indexOfFirst { it.uri == track.uri }
-        if (index < 0) return
+        if (index !in ready.tracks.indices) return
         playerController.setQueue(ready.tracks, index)
     }
 

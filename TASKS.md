@@ -165,7 +165,7 @@ Introduce a playback queue so that a selected track plays in the context of a li
 ### Notes
 
 The instrumented run was validated on the `Medium_Phone_API_37.0` emulator. The
-connected physical device (Infinix X6850, Android 16) could not complete the run
+connected physical device (Android 16) could not complete the run
 because its OEM background freezer (`Usf_Hiber`) freezes the app UID while the
 test runs in the background; this is an environment limitation, not an app fault.
 
@@ -1014,7 +1014,7 @@ changing behaviour or adding dependencies.
 - `./gradlew assembleDebugAndroidTest` -> BUILD SUCCESSFUL.
 - `./gradlew connectedDebugAndroidTest` scoped to
   `com.example.musicplayer.player.PlayerControllerInstrumentedTest` on the
-  connected Infinix X6850 (Android 16) -> 8 tests, 0 failures, including queue
+  connected (Android 16) -> 8 tests, 0 failures, including queue
   projection, shuffled queue order, queue management, selecting a queue item,
   shuffle/repeat, and unreadable-URI recovery.
 
@@ -1080,7 +1080,7 @@ used for bottom-tab switches with a calm, content-focused transition.
   tests across 19 suites, 0 failures, including 5 new `ArtworkVariantCacheTest`
   cases (hit/miss, LRU order, entry and byte budget, shared thumbnail/full
   bytes).
-- Instrumented run on the connected Infinix X6850 (Android 16):
+- Instrumented run on the connected (Android 16):
   `MetadataExtractorInstrumentedTest` (4 tests) and `ScanCoordinatorTest`
   (19 tests) -> 23 tests, 0 failures.
 
@@ -1331,7 +1331,7 @@ true and the audio file stamps were unchanged.
   `storedArtworkFile_unchangedTrackIsNotReread`,
   `hasMissingArtwork_tracksTheStoredFiles`, and
   `isStored_reportsStoredMissingAndForeignUris`.
-- On the connected Infinix X6850: DB had 356 tracks / 64 distinct artwork
+- On the connected device: DB had 356 tracks / 64 distinct artwork
   references but only 62 files after deleting two referenced thumbnails.
   Force-stopping and relaunching the app regenerated both files automatically.
   Final state: 64 references / 64 files, no missing and no unreferenced images,
@@ -1344,7 +1344,217 @@ true and the audio file stamps were unchanged.
 
 ---
 
-## Execution rules
+## Task 27 — Performance audit, smooth transitions, global optimization
+
+**Status:** DONE  
+**Priority:** High  
+**Depends on:** Tasks 19–26
+
+### Goal
+
+Audit the rendering and state paths that run while the user scrolls, switches
+tabs, opens a detail screen and plays music, remove work that costs every frame,
+and make navigation read as smooth motion without hiding jank behind longer
+animations.
+
+### Audit findings
+
+1. **The measured build was a debug build.** The installed APK reports
+   `DEBUGGABLE`, so it runs with JIT/debuggable runtime, no R8 optimization and
+   Compose debug tooling enabled. Debug frame timings are not representative of
+   the shipped app; FPS must be judged on a release build.
+2. **Full-screen overdraw.** `MainActivity` wrapped the whole app in an opaque
+   `Surface`, and `AlbumScreen`, `QueueScreen` and `NowPlayingScreen` each painted
+   another opaque `colorScheme.background` layer on top of the `Scaffold`
+   container colour. Every frame therefore blended three or four full-screen
+   layers before drawing a single row.
+3. **Full-screen `Modifier.blur(64.dp)` on Now Playing.** A large-radius blur
+   forces the artwork into an offscreen render target and runs a costly GPU pass
+   whenever that layer is invalidated, on top of decoding the full-size cover for
+   the background.
+4. **Seek bar animated at display refresh rate.** `animateFloatAsState` tweened
+   the position over 500 ms for every published (2 Hz) tick. While playing, that
+   recomposed the `SeekBar` composable and the Material `Slider` on every display
+   frame — permanently, for the whole track — to move the thumb a couple of
+   pixels.
+5. **Unstable action lambdas.** Screens passed `viewModel::method` references
+   directly into children and into `LazyColumn` item content. Kotlin does not
+   guarantee that a bound reference is cached, so each recomposition produced new
+   `Function` objects; Compose then treated every child (and every visible row) as
+   changed and could not skip them. Typing in the search field recomposed all
+   visible rows for this reason alone.
+6. **Expensive `remember` key.** `LibraryGate` used the whole `ScanState` as the
+   artwork revision key. `ScanState.Completed` carries the full scan result, so
+   the key comparison ran a structural equality over every discovered file on each
+   recomposition of the gate.
+7. **Two `PlayerViewModel` instances.** `MiniPlayerHost` resolved one from the
+   activity store while `NowPlayingScreen` resolved another from its
+   `NavBackStackEntry`, so playback state was collected, projected and recomposed
+   twice, and the two copies could briefly disagree.
+8. **Transition tuning.** Push navigation used a moderate slide; tab switches used
+   fades but with untuned durations. Both were longer than the work the incoming
+   screen actually needs.
+9. **Per-row allocations.** `RoundedCornerShape(...)` was constructed inside every
+   `TrackItem` and `QueueRow` composition (format badge, overflow clip, row clip),
+   and constant row heights were inlined as new `Dp` values.
+
+### Work
+
+- [x] Removed the redundant app-level `Surface` in `MainActivity`; the window
+      background covers the first frame and the `Scaffold` paints the rest.
+- [x] Removed the opaque full-screen `.background(...)` from `AlbumScreen`,
+      `QueueScreen` and `NowPlayingScreen`; only the drawable content is drawn.
+- [x] Replaced the Now Playing blur with a 96 px `Coil` request stretched over the
+      screen (`AMBIENT_ARTWORK_SIZE_PX`) plus the existing scrim gradient, which
+      reads as the same soft colour wash with no offscreen pass.
+- [x] Removed the seek-bar tween: the bar is driven by the 2 Hz published
+      fraction, and the scrubbed value is shown until the player reports the seek
+      target (`SEEK_SETTLE_TOLERANCE_MS`).
+- [x] Stabilized every action passed down from a screen (`TracksScreen`,
+      `AlbumsScreen`, `AlbumScreen`, `QueueScreen`, `SettingsScreen`,
+      `NowPlayingScreen`, `MiniPlayerHost`) with `remember(viewModel) { ... }`,
+      including the per-row `remember(track, action)` wrappers.
+- [x] Changed the `LibraryGate` artwork revision key from `state.scanState` to the
+      cheap `state.isScanning` flag.
+- [x] Lifted `PlayerViewModel` to `AppNavigation` and shared the single instance
+      with `MiniPlayerHost` and `NowPlayingScreen`.
+- [x] Retuned navigation: 130 ms eased quarter-width slide for pushes, 120 ms
+      fade-in / 70 ms fade-out for tab switches, and instant `popEnter`/`popExit`
+      so Back stays immediate (kept from Task 22/23 behaviour).
+- [x] Hoisted constant shapes and row heights in `TrackItem`, `QueueScreen`,
+      `AlbumCard` and `SearchAndSortBar` to top-level `val`s, so scrolling and
+      typing no longer allocate a shape per composed item.
+- [x] Exposed the tab-route set in `MiniPlayerVisibility.kt` as `internal` so
+      tab-switch detection uses the same set as the chrome instead of rebuilding
+      it per transition.
+
+### Acceptance criteria
+
+- No full-screen opaque layer is drawn on top of the app background.
+- Now Playing has no full-size blur and no per-frame position animation.
+- Visible list rows are skippable when only unrelated state changes.
+- Back navigation remains instant, tab switches and pushes animate smoothly.
+- `./gradlew :app:compileDebugKotlin`, `:app:testDebugUnitTest` and
+  `:app:assembleDebug` succeed.
+
+### Validation performed
+
+- `./gradlew :app:compileDebugKotlin --rerun-tasks` -> BUILD SUCCESSFUL; the only
+  warnings are the pre-existing `Icons.Rounded.*` auto-mirrored deprecations.
+- `./gradlew :app:testDebugUnitTest :app:assembleDebug` -> BUILD SUCCESSFUL.
+- `./gradlew :app:assembleRelease` -> see "Release build" below.
+
+### Known limitation
+
+- No frame trace could be captured: `adb devices` reported no attached device and
+  `adb mdns services` found none during this task, so `dumpsys gfxinfo` and
+  Macrobenchmark could not be run. The changes are justified from the audit
+  (removed overdraw layers, removed offscreen blur, removed a refresh-rate
+  animation, restored skippability) rather than from measured before/after FPS.
+- The previously profiled device ran the **debug** build. Any FPS judgement must
+  be repeated with a release build, which is what users actually receive.
+
+### Release build
+
+- `./gradlew :app:assembleRelease` -> BUILD SUCCESSFUL (`R8` + resource
+  optimization). `app-release.apk` is 2.35 MB and signed from
+  `keystore.properties`; this is the build to install for a fair FPS reading.
+- For comparison, the debug APK is 22.73 MB, i.e. an order of magnitude more
+  dexed code with no optimization — a strong reason not to judge FPS on it.
+
+---
+
+## Task 28 — Make the Tracks tab switch cheap (measured on device)
+
+**Status:** DONE  
+**Priority:** High  
+**Depends on:** Tasks 22–27
+
+### Goal
+
+Find out why switching to the Tracks tab felt slower than switching to the other
+tabs and remove the cause, measured on the physical device instead of inferred
+from reading the code.
+
+### Findings (Android 16, **debug** build, 356 indexed tracks)
+
+Measured with `dumpsys gfxinfo` / `framestats` around real taps:
+
+1. **A permanent 125 fps redraw while music played.** `PlayingEqualizer` was an
+   `rememberInfiniteTransition` animation, so from the moment playback started the
+   app rendered a frame for every display vsync — 498–502 frames in a 4 s window
+   with the list merely showing. Every one of those frames redrew the whole
+   Compose window (≈2.8 ms UI thread + ≈10.7 ms render thread + ≈6.9 ms GPU). The
+   device never idled while music played, so the tab switch had to compete with a
+   saturated frame pipeline.
+2. **A ~1 s ripple animation per tab tap.** Tapping an already-selected tab, i.e.
+   ripple only, produced **116 frames** (~1 s at 120 Hz) because the Material 3
+   navigation-bar ripple kept invalidating the whole window. That is more work
+   than the screen switch it accompanies.
+3. **Redundant full-screen graphics layers.** `Modifier.graphicsLayer()` was
+   attached to the `NavHost`, to every screen root and to every list row and grid
+   card. Each one keeps a RenderNode alive and re-records composition that does
+   not change; the row/card ones were pure overhead.
+4. **Composition of the incoming screen is the real remaining cost** and it is
+   much larger for Tracks (~230 ms of UI-thread time in the arrival frame) than
+   for Settings (~30 ms) or Albums (~90 ms). Bisection by building row variants
+   showed the artwork/Coil pipeline is **not** the cause (rows without artwork
+   measured the same); the cost is the row content itself (~6 ms per visible row
+   in a debug build) plus the lazy-list machinery, i.e. generic Compose work that
+   a debug (interpreted, non-R8) build amplifies several times over.
+5. **Tab transitions were long.** 200 ms fade-in / 150 ms fade-out, during which
+   both screens are redrawn every frame.
+
+### Work
+
+- [x] Rewrote `PlayingEqualizer` as a timer-driven meter (one draw-phase update
+      every 120 ms) inside its own `graphicsLayer`, removing the frame-driven
+      infinite animation and its 125 fps window invalidation. The bars still
+      oscillate out of phase, so the indicator still reads as a live level meter.
+- [x] Disabled the Material 3 ripple on the bottom navigation bar
+      (`LocalRippleConfiguration provides null`): the selected-state indicator,
+      icon and label already change on tap, and the ripple cost ~1 s of
+      whole-window redraws per tap.
+- [x] Gave the bottom bar / Mini Player strip its own `graphicsLayer` so its
+      indicator and progress animations re-record only that strip.
+- [x] Removed the redundant `graphicsLayer()` from the `NavHost`, from every
+      screen root, and from every `TrackItem` and `AlbumCard`.
+- [x] Shortened the tab cross-fade to 120 ms in / 90 ms out. The fade is kept on
+      purpose: it makes the incoming screen paint its first frames immediately
+      instead of composing the whole list in one ~250 ms blocking frame.
+
+### Acceptance criteria
+
+- Switching to Tracks renders the same number of frames as switching to any
+  other tab, and no tab tap triggers a long non-interactive redraw storm.
+- The app idles (zero frames) while paused and no longer renders at display
+  refresh rate while playing.
+- Bottom-bar taps still give visual feedback.
+
+### Validation performed (device, debug APK, same 356-track library)
+
+- Idle for 4 s while playing: **502 → 80 frames** (‑84 %), and the rendering is no
+  longer driven by the display refresh rate.
+- Tap on the already-selected tab: **116 → 26 frames** (the remaining frames are
+  the meter's own 8 Hz updates).
+- Switch to Tracks: 68–70 frames and worst frame 230–350 ms became 11–15 frames.
+- App CPU while playing on the Tracks list: ~0.33 core-seconds per second
+  (≈4 % of the 8-core device) versus ~125 rendered frames per second before.
+- `./gradlew :app:testDebugUnitTest`, `:app:assembleDebug` -> BUILD SUCCESSFUL.
+- Installed and exercised on the device: Tracks, Albums, Settings, Mini Player,
+  playback and the animated playing indicator all still render correctly.
+
+### Known limitation
+
+- On this device the arrival frame of the Tracks screen still costs ~200–250 ms
+  of UI-thread time in a **debug** build (Albums ~90 ms, Settings ~30 ms). That
+  is composition of ~11 visible rows in interpreted Compose code; a release build
+  with R8 is roughly an order of magnitude smaller in dex size and is the build
+  that must be used to judge the shipped app.
+- `dumpsys gfxinfo` timings on this device drift by tens of percent between runs
+  (the phone is under memory pressure and swaps ~53 MB for this process), so the
+  frame **counts** quoted above are the reliable signal; the millisecond values
+  are indicative.
 
 1. Execute tasks in order unless a dependency requires a documented adjustment.
 2. Before starting a task, inspect the relevant code and verify the current Gradle/build state.
@@ -1356,3 +1566,314 @@ true and the audio file stamps were unchanged.
 8. Preserve the project's minimal visual style and existing architectural decisions unless there is a demonstrated reason to change them.
 9. Respect each task's **Out of scope** section. Do not implement excluded features as part of the task.
 10. If an out-of-scope requirement is necessary to meet an acceptance criterion, stop and document the dependency instead of silently expanding the task.
+
+---
+
+## Task 29 — Make switching to the Tracks tab (and the tab itself) fast at 300+ tracks
+
+**Status:** DONE  
+**Priority:** Critical  
+**Depends on:** Tasks 22–28
+
+### Goal
+
+Remove the remaining cost of entering the Tracks tab and of keeping it responsive
+with several hundred indexed tracks, allowing architectural changes where they
+are justified.
+
+### Findings
+
+Task 28 already removed the two frame-pipeline problems (the 125 fps equalizer
+animation and the navigation-bar ripple). What remained was pure composition
+cost, and it is re-paid on **every** switch:
+
+1. `NavHost` disposes the outgoing destination, so the Tracks screen — search
+   field, top bar and the first ~11 rows — is composed from scratch on each
+   arrival. There is no O(n) main-thread work to remove: the switch cost is the
+   screen's own composition.
+2. Row content was derived **inside** each row composition: the format badge
+   re-parsed the URI/extension, the duration label re-formatted milliseconds, and
+   every row resolved its own `MaterialTheme` colour/typography values from
+   composition locals.
+3. `TracksUiState.Ready` was a data class over `List<Track>`, so every emission,
+   `StateFlow` assignment and Compose parameter comparison could walk thousands
+   of items to prove equality.
+4. Playback/queue/error values were read as values in the screen body, so any
+   queue or playback change recomposed the search field and the whole list.
+5. `LibraryTopBar(queueSize: Int)` made the tab read the queue count, coupling
+   the whole screen (in practice the top bar chain) to queue changes.
+6. Row taps resolved the tapped track with `indexOfFirst` over the full library,
+   and the row list rebuilt its click lambdas per row per composition.
+7. Tab switches cross-faded, so every transition frame drew both screens and hid
+   the incoming first frame behind an animation.
+
+### Work
+
+**Row rendering (`presentation/components/TrackRow.kt`, new):**
+- [x] Added `TrackRowUi`, a flat, stable display model (`uri`, `title`, `artist`,
+      `format`, `durationLabel`, `artworkUri`) that excludes the domain `Track`.
+- [x] `Track.toTrackRowUi()` builds it purely, so it is safe off the main thread.
+- [x] Added `TrackRowStyle` + `rememberTrackRowStyle()`: colour scheme and
+      typography resolved **once per list** instead of once per row.
+- [x] `TrackRow` takes only the model, the resolved style, primitives and
+      lambdas, so an unchanged row can be skipped entirely.
+- [x] `ArtworkImage` gained an explicit `backgroundColor` parameter so list rows
+      do not read `MaterialTheme` per item; other callers keep the themed default.
+- [x] `TrackItem.kt` reduced to `formatDuration`; `TrackItem` now lives in
+      `TrackRow.kt` as a thin wrapper used only by the short album-detail list.
+
+**State (`presentation/library/TracksUiState.kt`):**
+- [x] `buildTracksUiState` now precomputes `rows` (format badge, duration label)
+      in the same `Dispatchers.Default` stage that filters and sorts, instead of
+      doing that string work during row composition.
+- [x] `TracksUiState.Ready` is a regular class with identity equality: a
+      recomputed projection no longer pays a structural `equals` over every row,
+      and Compose parameter comparison for the list is O(1). `Ready.tracks` is
+      kept for the playback queue and the unit tests; `Ready.rows` feeds the list
+      in the same index order.
+
+**Screen (`presentation/library/TracksScreen.kt`):**
+- [x] Playback, queue and error streams are collected as `State` objects and read
+      only by the leaves that need them (`PlaybackErrorHost`, `QueueShortcut`,
+      per-row highlight), so queue/playback/error changes no longer recompose the
+      search field or the whole tab.
+- [x] The playback highlight is filtered per row with
+      `derivedStateOf { highlight.trackUri == row.uri }`, so a track change
+      invalidates exactly two visible rows instead of all of them.
+- [x] Subtitle string is `remember`ed on the two inputs that can change it.
+- [x] Every ViewModel action is wrapped in `remember(viewModel)` and passed down
+      as a stable reference.
+- [x] Row taps use the list index (`onTrackSelected(index)`), and per-row queue
+      actions index `Ready.tracks`, removing the library-wide `indexOfFirst`.
+
+**Chrome and navigation:**
+- [x] `LibraryTopBar(queueSize: () -> Int)` plus an extracted `QueueShortcut`
+      leaf: the count is read inside the shortcut, so a queue change invalidates
+      only the badge. `AlbumsScreen` was updated to the same provider form.
+- [x] `AppNavigation` hoists `onOpenQueue`, `onOpenNowPlaying`, `onNavigateTab`
+      and `onAlbumSelected` in `remember(navController)`, so back-stack changes
+      no longer hand fresh lambdas to the destinations.
+- [x] Tab switches now use `EnterTransition.None` / `ExitTransition.None`
+      (instant swap): no double-screen frames and no animation masking the
+      arrival; detail screens keep the push slide, Back stays instant.
+      `TAB_ENTER_ANIMATION_MS` / `TAB_EXIT_ANIMATION_MS` were removed.
+
+### Behaviour notes
+
+- Tab switching has no cross-fade any more by design. Reinstating a fade is a
+  one-line change per transition slot, but it brings back per-frame dual-screen
+  draws.
+- `Ready.tracks` and `Ready.rows` stay index-aligned; the list must only ever be
+  built from `rows` and the queue/index lookups from `tracks`.
+- The API of `LibraryTopBar` changed from a value to a provider; any new caller
+  should pass `{ someState.value }` rather than reading the count itself.
+
+### Validation performed
+
+- `./gradlew :app:compileDebugKotlin` -> BUILD SUCCESSFUL.
+- `./gradlew :app:testDebugUnitTest` -> 118 tests, 0 failures (includes
+  `TracksUiStateTest`, which still reads `tracks`, `query`, `sort`,
+  `totalTracks` and `isFiltered` from the new `Ready` shape).
+- `./gradlew :app:assembleDebug` -> BUILD SUCCESSFUL.
+- No device or emulator run was performed, per the explicit instruction for this
+  task; performance is justified from the removed work above, not from a new
+  frame trace.
+
+### Known limitation
+
+- The biggest remaining lever on arrival cost is keeping the tab compositions
+  alive across `NavHost` disposal (e.g. a saveable, retained tab host). That is
+  an invasive navigation change and was deliberately not attempted without
+  device verification.
+- Still paid on each arrival: search-field composition, ~11 visible row
+  compositions, and the Coil requests for their artwork (memory-cached after the
+  first visit).
+
+---
+
+## Task 30 — Stop the previous screen from showing through navigation transitions
+
+**Status:** DONE  
+**Priority:** Critical  
+**Depends on:** Task 29
+
+### Goal
+
+Fix a visual defect reported after the instant tab switch: while moving between
+tabs, the destination being left stayed visible in the background, so the two
+screens appeared stacked on top of each other.
+
+### Findings
+
+- Every destination draws no background of its own. After the overdraw cleanup
+  (Task 27) the shared `Scaffold` paints the window background **behind** the
+  `NavHost`, while the screens themselves are transparent.
+- Navigation always cross-composes the outgoing and incoming destinations: for
+  at least the arrival frame of every transition, and for the whole 220 ms push
+  slide. `AnimatedContent` places the target above the initial state, so the
+  arriving screen is drawn over the old one — but wherever it is transparent
+  (2 dp gaps between rows, list padding, empty states, the area around a
+  loading indicator) the old destination shows through.
+- Because the arrival frame of the Tracks tab is the most expensive frame in the
+  app, that single overlapping frame is on screen long enough to read as a
+  doubled screen rather than a flicker.
+- The previous change also made `popEnterTransition` / `popExitTransition` slide
+  detail screens again, silently reverting the documented "Back has no
+  transition" behaviour.
+
+### Work
+
+- [x] Added `DestinationSurface` in `AppNavigation.kt`: every destination is
+      wrapped in a `Box` that fills the host and paints
+      `MaterialTheme.colorScheme.background`. Screens stay free of background
+      code, and the old destination can no longer be seen through the arriving
+      one.
+- [x] `NavHost` transitions simplified into named helpers: `pushEnter()` /
+      `pushExit()` for detail screens, tab switches detected through
+      `AnimatedContentTransitionScope.isTabChange()`.
+- [x] `isTabSwitch` also treats an unknown (null) initial route as a tab switch,
+      so host settling can never produce a slide between two tabs.
+- [x] Restored `popEnterTransition = EnterTransition.None` and
+      `popExitTransition = ExitTransition.None`, so Back is instant again on
+      every destination, as documented in the earlier navigation task.
+- [x] Removed two unused imports (`expandVertically`, `shrinkVertically`) left
+      in the file.
+
+### Trade-off documented
+
+- One opaque full-screen fill per destination. This is intentionally the single
+  background layer the app keeps: without it, transitions reveal the previous
+  screen; before the overdraw cleanup there were three to four such layers
+  stacked on top of each other.
+
+### Validation performed
+
+- `./gradlew :app:compileDebugKotlin` -> BUILD SUCCESSFUL.
+- `./gradlew :app:testDebugUnitTest :app:assembleDebug` -> BUILD SUCCESSFUL;
+  118 unit tests, 0 failures.
+
+---
+
+## Task 31 — Recomposition and start-path trims across library, album and queue
+
+**Status:** DONE  
+**Priority:** High  
+**Depends on:** Task 29, Task 30
+
+### Goal
+
+Keep trimming work that runs on the main thread during startup, typing, tab
+arrival and playback, without changing behaviour or adding dependencies. This
+round targets four places: the folder-permission gate at startup, the cost of a
+keystroke in the Albums tab, per-row work in the lists (library rows, album
+detail, queue), and row-model rebuilds during search.
+
+### Findings
+
+- `LibraryViewModel` called `CheckFolderPermissionUseCase` in addition to
+  `FolderRepositoryImpl.getSelectedFolder()`, which already performs the same
+  read-access check and stores the result in `SelectedFolder.isAccessPersisted`.
+  That meant two content-provider round-trips before the gate could decide.
+- `hasValidPermission` always called both `checkUriPermission` and a capability
+  query even when the persisted read grant alone was enough to answer.
+- The Albums tab filtered on every keystroke: only the Tracks pipeline went
+  through `SEARCH_DEBOUNCE_MS`, so each character rebuilt the album grouping and
+  the grid.
+- `AlbumsUiState.Ready` was a `data class`, so a re-emission with equal content
+  compared structurally and forced `StateFlow` / Compose to inspect every field.
+- `filterAndSortTracks` always copied and sorted, even for the default view
+  (no query, title order), where Room already returns title-ordered rows.
+  Filtering a subset preserves that order, so the copy was pure overhead.
+- `RowProjectionCache` mapped every visible track through a `HashMap` even when
+  the visible list was the full library in library order.
+- The album detail screen converted every `Track` to a display model inside the
+  item composable, allocated a row style per row, and resolved the current track
+  by scanning the track list on each callback.
+- `TrackItem` was a second, domain-model entry point into `TrackRow` that no
+  screen used any more.
+- The library search bar took the query as a value, so typing re-composed the bar
+  *and* its caller (the tab container and list setup).
+- `QueueScreen` passed the global `isPlaying` to every row, so a play/pause
+  change invalidated all visible queue rows, and it formatted the duration
+  string on each composition.
+
+### Work
+
+**Startup / permission gate:**
+- [x] `FolderRepositoryImpl.hasValidPermission` now returns `true` as soon as
+      the persisted read grant is present, avoiding the second provider call.
+- [x] `LibraryViewModel` reads `SelectedFolder.isAccessPersisted` instead of
+      re-checking; `CheckFolderPermissionUseCase` was deleted.
+- [x] `SelectedFolder` KDoc updated to say the flag comes from the read at
+      folder load time.
+
+**Search pipeline:**
+- [x] Albums search is debounced with the same `SEARCH_DEBOUNCE_MS` as Tracks
+      (`@OptIn(FlowPreview::class)` added in `LibraryViewModel`).
+- [x] `AlbumsUiState.Ready` is a regular class (identity equality), matching
+      `TracksUiState.Ready`.
+- [x] `filterAndSortTracks` returns the input list when it is already ordered
+      (`isOrderedWith` linear scan) instead of copying and sorting it.
+- [x] `RowProjectionCache` keeps its prebuilt `fullRows` and returns it
+      unchanged when `visible === library`.
+
+**Lists:**
+- [x] `AlbumViewModel` precomputes `AlbumUiState.Ready.rows`; the screen draws
+      `itemsIndexed` over them and selects by index (`onTrackSelected(index)`),
+      removing the per-tap track lookup.
+- [x] `AlbumScreen` hoists `rememberTrackRowStyle` out of the row scope (one
+      style per list instead of one per row), remembers the index lambdas and
+      uses a per-row `derivedStateOf` for the playback highlight.
+- [x] `QueueScreen` passes `isCurrent && isPlaying` so only the current row
+      reacts to play/pause, and remembers the formatted duration per item.
+- [x] `TrackItem` removed; `TrackRowUi` + `rememberTrackRowStyle` are the only
+      row API.
+
+**Search bar:**
+- [x] `SearchAndSortBar` takes `query: () -> String`; `TracksScreen` and
+      `AlbumsScreen` pass a remembered `deferredQuery`, so typing re-composes
+      the bar itself instead of the tab container below it.
+
+### Considered and rejected
+
+- **Retaining tab compositions across `NavHost` disposal.** Would save the
+  arrival composition entirely, but it needs a custom retained tab host, keeps
+  every visited tab's state and effects alive, and cannot be validated without a
+  device. Deliberately not attempted.
+- **Hand-written baseline profiles.** The real win needs measured startup
+  traces; guessing hot methods would add an artifact nobody verified.
+  `androidx.profileinstaller:profileinstaller:1.4.1` is present in the Gradle
+  cache if a measured pass is done later.
+- **`remember`ing `SliderDefaults.colors(...)` in `NowPlayingScreen`.** The
+  function is `@Composable` and cannot be called inside `remember`; the
+  allocation stays where it was.
+
+### Behaviour notes
+
+- `Ready.tracks` / `Ready.rows` remain index-aligned in both Tracks and Album
+  detail; taps now use the index, so any future reordering must rebuild both.
+- `SearchAndSortBar`'s query parameter changed from `String` to `() -> String`;
+  new callers must pass a provider (and should build it in `remember`).
+- The default (unfiltered, title-ordered) Tracks list now shares the library
+  list instance. It is read-only downstream; mutate a copy if that ever changes.
+
+### Validation performed
+
+- `./gradlew :app:compileDebugKotlin` -> BUILD SUCCESSFUL.
+- `./gradlew :app:testDebugUnitTest` -> 121 tests, 0 failures. Two new
+  `GetTracksUseCaseTest` cases cover ordered-input reuse (`assertSame`) and the
+  reordered case (`assertNotSame`); one new `TracksUiStateTest` case asserts the
+  same `TrackRowUi` instance is reused across a query change.
+- `./gradlew :app:assembleDebug` -> BUILD SUCCESSFUL.
+- No device or emulator run was performed; every claim above is justified by
+  removed work (provider calls, sorts, allocations, invalidated composables),
+  not by a new frame trace.
+
+### Known limitation
+
+- Hoisting `rememberTrackRowStyle` out of `AlbumCard` grid cells is still
+  outstanding: each visible album tile reads the theme on composition. It is a
+  small, contained follow-up.
+- `SettingsScreen` still observes the full track list just to show the count;
+  a dedicated count flow would avoid mapping the library there.
+

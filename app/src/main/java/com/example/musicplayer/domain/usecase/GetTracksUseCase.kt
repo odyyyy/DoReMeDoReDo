@@ -71,6 +71,9 @@ class GetTracksUseCase @Inject constructor(
  *   per track on every debounced keystroke.
  * - Text comparisons are case-insensitive; `sortedWith` is stable, so tracks
  *   with equal keys keep the storage order (title) provided by Room.
+ * - A list that is already in the requested order (the common case for the
+ *   default title order, including a filtered subset of it) is returned as the
+ *   same instance instead of being copied and sorted again.
  */
 fun filterAndSortTracks(
     tracks: List<Track>,
@@ -88,7 +91,23 @@ fun filterAndSortTracks(
                 track.album.contains(needle, ignoreCase = true)
         }
     }
-    return filtered.sortedWith(sort.comparator(shuffleSeed))
+    val comparator = sort.comparator(shuffleSeed)
+    // Room returns the library ordered by title and filtering preserves that
+    // order, so the default view is already sorted. Returning the input instead
+    // of copying and re-sorting it saves a whole-library allocation plus a sort
+    // pass on every search/sort emission (and lets the row cache below hand back
+    // its prebuilt list untouched). One linear scan decides this, which is
+    // cheaper than the copy it avoids.
+    if (filtered.size < 2 || filtered.isOrderedWith(comparator)) return filtered
+    return filtered.sortedWith(comparator)
+}
+
+/** True when [this] is already non-decreasing under [comparator]. */
+private fun List<Track>.isOrderedWith(comparator: Comparator<Track>): Boolean {
+    for (index in 1 until size) {
+        if (comparator.compare(this[index - 1], this[index]) > 0) return false
+    }
+    return true
 }
 
 private fun TrackSort.comparator(shuffleSeed: Long): Comparator<Track> = when (this) {

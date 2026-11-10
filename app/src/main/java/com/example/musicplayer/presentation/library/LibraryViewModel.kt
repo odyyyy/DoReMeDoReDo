@@ -11,7 +11,6 @@ import com.example.musicplayer.domain.model.SelectedFolder
 import com.example.musicplayer.domain.model.Track
 import com.example.musicplayer.domain.model.TrackSort
 import com.example.musicplayer.domain.repository.ScanStatusRepository
-import com.example.musicplayer.domain.usecase.CheckFolderPermissionUseCase
 import com.example.musicplayer.domain.usecase.GetAlbumsUseCase
 import com.example.musicplayer.domain.usecase.GetSelectedFolderUseCase
 import com.example.musicplayer.domain.usecase.GetTracksUseCase
@@ -21,6 +20,7 @@ import com.example.musicplayer.player.PlayerController
 import com.example.musicplayer.player.TrackArtwork
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -45,7 +46,6 @@ import javax.inject.Inject
 class LibraryViewModel @Inject constructor(
     private val getSelectedFolderUseCase: GetSelectedFolderUseCase,
     private val setSelectedFolderUseCase: SetSelectedFolderUseCase,
-    private val checkFolderPermissionUseCase: CheckFolderPermissionUseCase,
     private val scanMusicFolderUseCase: ScanMusicFolderUseCase,
     private val scanStatusRepository: ScanStatusRepository,
     private val getTracksUseCase: GetTracksUseCase,
@@ -82,9 +82,13 @@ class LibraryViewModel @Inject constructor(
 
     val tracksUiState: StateFlow<TracksUiState> = _tracksUiState.asStateFlow()
 
+    @OptIn(FlowPreview::class) // debounce() is still marked preview.
     val albumsUiState: StateFlow<AlbumsUiState> = combine(
         getAlbumsUseCase(domainTracks),
-        _searchQuery,
+        // Same debounce as the track list: a keystroke must not re-filter and
+        // re-emit the whole album grid. A blank query bypasses the debounce so
+        // the initial grid appears immediately.
+        _searchQuery.debounce { if (it.isBlank()) 0L else SEARCH_DEBOUNCE_MS },
     ) { albums, query ->
         val needle = query.trim()
         val filtered = if (needle.isEmpty()) {
@@ -239,15 +243,17 @@ class LibraryViewModel @Inject constructor(
     }
 
     /**
-     * Starts playback from [track] using the currently displayed, filtered and
-     * sorted list as the player queue, per the queue rules in
-     * [PlayerController.setQueue].
+     * Starts playback from the track at [index] of the currently displayed,
+     * filtered and sorted list, which becomes the player queue, per the queue
+     * rules in [PlayerController.setQueue].
+     *
+     * The index comes straight from the list, so tapping a row in a 10,000-track
+     * library does not search the list for the tapped track.
      */
-    fun onTrackSelected(track: Track) {
-        val tracks = (_tracksUiState.value as? TracksUiState.Ready)?.tracks ?: return
-        val index = tracks.indexOfFirst { it.uri == track.uri }
-        if (index < 0) return
-        playerController.setQueue(tracks, index)
+    fun onTrackSelected(index: Int) {
+        val state = _tracksUiState.value as? TracksUiState.Ready ?: return
+        if (index !in state.tracks.indices) return
+        playerController.setQueue(state.tracks, index)
     }
 
     /** Appends [track] to the end of the playback queue. */
@@ -275,15 +281,18 @@ class LibraryViewModel @Inject constructor(
             .map { folder ->
                 when {
                     folder == null -> FolderAvailability.None
-                    !checkFolderPermissionUseCase(folder.uri) ->
-                        FolderAvailability.Revoked(folder)
+                    // The repository already ran the access check when it read
+                    // the folder, and exposed its result. Repeating it here used
+                    // to mean two more content-provider queries per launch, on
+                    // the path that gates the whole library screen.
+                    !folder.isAccessPersisted -> FolderAvailability.Revoked(folder)
 
                     else -> FolderAvailability.Available(folder)
                 }
             }
-            // DocumentFile.exists()/canRead() query the document provider. They
-            // must never run on the main thread, where a slow provider could
-            // block the first frame or trigger an ANR.
+            // The folder read itself (DataStore + access check) must never run
+            // on the main thread, where a slow provider could block the first
+            // frame or trigger an ANR.
             .flowOn(Dispatchers.IO)
 
     private suspend fun render(

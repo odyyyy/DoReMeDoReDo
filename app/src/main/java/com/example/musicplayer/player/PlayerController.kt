@@ -23,11 +23,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * App-side connection to the service-owned player.
@@ -61,6 +63,13 @@ class PlayerController @Inject constructor(
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var positionUpdates: Job? = null
+
+    /**
+     * Build of the last requested queue. Building thousands of media items is
+     * CPU-bound, so it happens on a background dispatcher; a newer request wins
+     * and the older one is cancelled instead of replacing the playlist late.
+     */
+    private var queueJob: Job? = null
 
     /**
      * Cue start offset (ms within the shared audio file) of the track currently
@@ -109,30 +118,43 @@ class PlayerController @Inject constructor(
             } else {
                 currentCueOffsetMs = 0L
             }
-            controller?.let { publish(it, refreshQueue = true, currentItem) }
+            controller?.let { publish(it, QueueRefresh.CurrentIndex, currentItem) }
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
-            if (events.containsAny(
-                    Player.EVENT_TIMELINE_CHANGED,
-                    Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
-                )
-            ) {
+            // Only a timeline or shuffle-order change can alter the projected
+            // queue. Buffering, play/pause, error and mode events reuse the
+            // cached projection, so a 10,000-item queue is not re-mapped for
+            // every player callback.
+            val playlistChanged = events.containsAny(
+                Player.EVENT_TIMELINE_CHANGED,
+                Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+            )
+            if (playlistChanged) {
                 refreshShuffleOrder(player)
             }
 
             publish(
                 player,
-                refreshQueue = events.containsAny(
-                    Player.EVENT_TIMELINE_CHANGED,
-                    Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
-                ),
+                if (playlistChanged) QueueRefresh.Full else QueueRefresh.None,
             )
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            // The position ticker only has a reason to run while playback is
+            // advancing. Stopping it makes a paused player idle instead of
+            // waking twice a second forever.
+            if (isPlaying) {
+                startPositionUpdates()
+            } else {
+                positionUpdates?.cancel()
+                positionUpdates = null
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
             lastError = error.toUserMessage()
-            controller?.let { publish(it, refreshQueue = false) }
+            controller?.let { publish(it) }
         }
     }
 
@@ -168,7 +190,7 @@ class PlayerController @Inject constructor(
                         mediaController.addListener(playerListener)
                         _state.value = _state.value.copy(isConnected = true)
                         flushPendingCommands(mediaController)
-                        publish(mediaController, refreshQueue = true)
+                        publish(mediaController, QueueRefresh.Full)
                         refreshShuffleOrder(mediaController)
                         startPositionUpdates()
                     }
@@ -185,15 +207,49 @@ class PlayerController @Inject constructor(
 
     /**
      * Replaces the player queue with [tracks] and starts at [startIndex].
+     *
+     * A whole-library queue can mean thousands of [MediaItem]/[Bundle]/[Uri]
+     * instances, which is too much allocation work for the frame that handles
+     * the row tap. Above [SYNCHRONOUS_QUEUE_BUILD_LIMIT] the items are built on
+     * the default dispatcher and the newest request wins; below it the queue is
+     * applied directly, which keeps small queues (and tests) synchronous.
      */
     fun setQueue(tracks: List<Track>, startIndex: Int) {
         if (tracks.isEmpty()) return
 
-        val items = tracks.map { it.toMediaItem() }
-        val index = startIndex.coerceIn(0, items.lastIndex)
+        val index = startIndex.coerceIn(0, tracks.lastIndex)
         lastError = null
+        queueJob?.cancel()
 
-        val startTrack = tracks[index]
+        if (tracks.size <= SYNCHRONOUS_QUEUE_BUILD_LIMIT) {
+            applyQueue(
+                items = tracks.map { it.toMediaItem() },
+                startTrack = tracks[index],
+                index = index,
+            )
+            return
+        }
+
+        queueJob = scope.launch {
+            val items = withContext(Dispatchers.Default) {
+                ArrayList<MediaItem>(tracks.size).apply {
+                    tracks.forEach { track ->
+                        ensureActive()
+                        add(track.toMediaItem())
+                    }
+                }
+            }
+            if (!isActive) return@launch
+            applyQueue(items = items, startTrack = tracks[index], index = index)
+        }
+    }
+
+    /** Hands a finished queue to the player, honouring the start track's CUE offset. */
+    private fun applyQueue(
+        items: List<MediaItem>,
+        startTrack: Track,
+        index: Int,
+    ) {
         val isCue = startTrack.uri.contains("#cue/") || startTrack.cueStartOffsetMs > 0L
         val startPosition = if (isCue) startTrack.cueStartOffsetMs else C.TIME_UNSET
         currentCueOffsetMs = if (isCue) startTrack.cueStartOffsetMs else 0L
@@ -387,14 +443,14 @@ class PlayerController @Inject constructor(
         for ((uri, artwork) in artworkByUri) {
             if (artwork != null) artworkOverrides[uri] = artwork
         }
-        controller?.let { publish(it, refreshQueue = true) }
+        controller?.let { publish(it, QueueRefresh.Full) }
     }
 
     /** Hides the last playback failure without changing playback. */
     fun dismissPlaybackError() {
         if (lastError == null) return
         lastError = null
-        controller?.let { publish(it, refreshQueue = false) }
+        controller?.let { publish(it) }
             ?: run { _state.value = _state.value.copy(playbackError = null) }
     }
 
@@ -439,20 +495,26 @@ class PlayerController @Inject constructor(
     }
 
     private fun startPositionUpdates() {
-        positionUpdates?.cancel()
+        // One ticker per controller. It is started when playback begins and is
+        // cancelled by onIsPlayingChanged when it stops, so a paused player does
+        // not wake twice a second for the whole app session.
+        if (positionUpdates?.isActive == true) return
         positionUpdates = scope.launch {
             while (isActive) {
                 val mediaController = controller ?: break
-                if (mediaController.isPlaying) {
-                    publish(mediaController, refreshQueue = false)
-                }
+                if (!mediaController.isPlaying) break
+                publish(mediaController)
                 delay(POSITION_UPDATE_INTERVAL_MS)
             }
         }
     }
 
     /** Publishes a fresh [PlaybackState] snapshot. */
-    private fun publish(player: Player, refreshQueue: Boolean, item: MediaItem? = null) {
+    private fun publish(
+        player: Player,
+        queueRefresh: QueueRefresh = QueueRefresh.None,
+        item: MediaItem? = null,
+    ) {
         val mediaItem = item ?: player.currentMediaItem
         val trackDurationMs = mediaItem?.mediaMetadata?.durationMs ?: 0L
         val fileDurationMs = player.duration.validOrZero()
@@ -496,8 +558,18 @@ class PlayerController @Inject constructor(
             lastError = null
         }
 
-        if (refreshQueue || cachedQueue.items.size != player.mediaItemCount) {
-            cachedQueue = buildQueue(player)
+        cachedQueue = when {
+            // A timeline or shuffle change rebuilds the whole projection.
+            queueRefresh == QueueRefresh.Full -> buildQueue(player)
+            // Safety net: even an event that did not report a timeline change
+            // cannot leave a projection whose length disagrees with the player.
+            cachedQueue.items.size != player.mediaItemCount -> buildQueue(player)
+            // Track-to-track transitions only move the current index. Reusing
+            // the item list keeps this O(1) instead of re-mapping a queue that
+            // can hold the whole library.
+            queueRefresh == QueueRefresh.CurrentIndex ->
+                cachedQueue.withCurrentIndex(currentDisplayIndex(player))
+            else -> cachedQueue
         }
 
         _state.value = PlaybackState(
@@ -545,7 +617,7 @@ class PlayerController @Inject constructor(
                 if (order.size != mediaController.mediaItemCount) return@addListener
 
                 shuffleOrder = order
-                publish(mediaController, refreshQueue = true)
+                publish(mediaController, QueueRefresh.Full)
             },
             ContextCompat.getMainExecutor(context),
         )
@@ -581,6 +653,21 @@ class PlayerController @Inject constructor(
             items = items,
             currentIndex = player.currentMediaItemIndex,
         )
+    }
+
+    /**
+     * Display position of the current item inside the projected queue.
+     *
+     * With shuffle enabled the projection follows the shuffled traversal order,
+     * so the playlist index is translated through
+     * [PlaybackQueue.playlistIndices]; without it the two are the same index.
+     */
+    private fun currentDisplayIndex(player: Player): Int {
+        val playlistIndex = player.currentMediaItemIndex
+        if (playlistIndex == C.INDEX_UNSET) return -1
+        val indices = cachedQueue.playlistIndices
+        if (indices.isEmpty()) return playlistIndex
+        return indices.indexOf(playlistIndex).takeIf { it >= 0 } ?: playlistIndex
     }
 
     private fun MediaItem.toPlaybackTrack(durationOverrideMs: Long? = null): PlaybackTrack {
@@ -638,5 +725,16 @@ class PlayerController @Inject constructor(
 
         /** Position is published twice a second, which is enough for a seek bar. */
         const val POSITION_UPDATE_INTERVAL_MS = 500L
+
+        /**
+         * Queues up to this size are built on the caller's thread. Building a few
+         * hundred media items is cheaper than a dispatcher round-trip; above it
+         * the build moves off the main thread so a whole-library tap does not
+         * block the frame.
+         */
+        const val SYNCHRONOUS_QUEUE_BUILD_LIMIT = 500
     }
+
+    /** How much of the cached queue projection a [publish] has to recompute. */
+    private enum class QueueRefresh { None, CurrentIndex, Full }
 }

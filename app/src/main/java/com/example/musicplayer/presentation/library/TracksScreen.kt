@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -20,14 +22,24 @@ import com.example.musicplayer.domain.model.TrackSort
 import com.example.musicplayer.presentation.components.LoadingStatus
 import com.example.musicplayer.presentation.components.MessageStatus
 import com.example.musicplayer.presentation.components.PlaybackErrorBanner
-import com.example.musicplayer.presentation.components.TrackItem
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import com.example.musicplayer.presentation.components.TrackRow
+import com.example.musicplayer.presentation.components.rememberTrackRowStyle
+
+/** Content type shared by every row, so the lazy list can recycle its slots. */
+private const val TRACK_ROW_CONTENT_TYPE = "track"
+
 /**
  * Tracks tab: search, sort, and the indexed track list.
  *
  * Selecting a track starts playback with the currently displayed (filtered and
  * sorted) list as the queue, per the queue rules in `PlayerController`.
+ *
+ * The screen is rebuilt every time the tab becomes visible again, so it is
+ * deliberately kept cheap to compose: the search/sort state lives in the
+ * ViewModel, row content (format badge, duration) and the subtitle are
+ * precomputed off the main thread, theme values are resolved once per list
+ * instead of per row, and every fast-changing playback value is read by a leaf
+ * composable rather than by the screen.
  */
 @Composable
 fun TracksScreen(
@@ -37,17 +49,47 @@ fun TracksScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val tracksState by viewModel.tracksUiState.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val playbackHighlight by viewModel.playbackHighlight.collectAsStateWithLifecycle()
-    val playbackError by viewModel.playbackError.collectAsStateWithLifecycle()
-    val queueSize by viewModel.queueSize.collectAsStateWithLifecycle()
+    // Kept as a `State` object and read by the search bar only: typing then
+    // re-composes the bar instead of the whole tab and its list container.
+    val searchQuery = viewModel.searchQuery.collectAsStateWithLifecycle()
+
+    // Playback projections stay `State` objects: reading `.value` here would
+    // recompose this whole screen (search field and list included) whenever the
+    // queue or playback state changes. The leaves below read them instead.
+    val playbackHighlight = viewModel.playbackHighlight.collectAsStateWithLifecycle()
+    val playbackError = viewModel.playbackError.collectAsStateWithLifecycle()
+    val queueSize = viewModel.queueSize.collectAsStateWithLifecycle()
+
+    // Actions are remembered on the ViewModel, whose identity is stable for the
+    // screen's lifetime. Method references allocate a new instance on every
+    // composition, which would make every child (and every visible list row)
+    // look "changed" on each keystroke in the search field. Kotlin does not
+    // guarantee cached references, so the stable wrappers are created once.
+    val onFolderSelected = remember(viewModel) { viewModel::onFolderSelected }
+    val onClearFolder = remember(viewModel) { viewModel::onClearFolder }
+    val onRescan = remember(viewModel) { viewModel::rescanCurrentFolder }
+    val onQueryChange = remember(viewModel) { viewModel::onSearchQueryChange }
+    val onSortChange = remember(viewModel) { viewModel::onSortChange }
+    val onTrackSelected = remember(viewModel) { viewModel::onTrackSelected }
+    val onPlayNext = remember(viewModel) { viewModel::onPlayNext }
+    val onAddToQueue = remember(viewModel) { viewModel::onAddToQueue }
+    val onRetry = remember(viewModel) { viewModel::retryTracks }
+    val onDismissPlaybackError = remember(viewModel) { viewModel::dismissPlaybackError }
+    val onClearQuery = remember(viewModel) { { viewModel.onSearchQueryChange("") } }
+    val deferredQuery = remember(searchQuery) { { searchQuery.value } }
 
     LibraryGate(
         state = uiState,
-        onFolderSelected = viewModel::onFolderSelected,
-        onClearFolder = viewModel::onClearFolder,
-        onRescan = viewModel::rescanCurrentFolder,
+        onFolderSelected = onFolderSelected,
+        onClearFolder = onClearFolder,
+        onRescan = onRescan,
     ) { ready ->
+        // Building the subtitle allocates; keep it keyed on the two inputs that
+        // can change it instead of re-running it for every recomposition.
+        val subtitle = remember(tracksState, ready.isScanning) {
+            tracksSubtitle(tracksState, ready.isScanning)
+        }
+
         Column(
             modifier = modifier
                 .fillMaxSize()
@@ -57,27 +99,23 @@ fun TracksScreen(
 
             LibraryTopBar(
                 title = "Tracks",
-                subtitle = tracksSubtitle(tracksState, ready.isScanning),
-                queueSize = queueSize,
+                subtitle = subtitle,
+                queueSize = { queueSize.value },
                 onOpenQueue = onOpenQueue,
             )
 
-            if (playbackError != null) {
-                Spacer(modifier = Modifier.height(8.dp))
-
-                PlaybackErrorBanner(
-                    message = playbackError.orEmpty(),
-                    onDismiss = viewModel::dismissPlaybackError,
-                )
-            }
+            PlaybackErrorHost(
+                state = playbackError,
+                onDismiss = onDismissPlaybackError,
+            )
 
             Spacer(modifier = Modifier.height(12.dp))
 
             SearchAndSortBar(
-                query = searchQuery,
-                onQueryChange = viewModel::onSearchQueryChange,
+                query = deferredQuery,
+                onQueryChange = onQueryChange,
                 sort = (tracksState as? TracksUiState.Ready)?.sort ?: TrackSort.TITLE,
-                onSortChange = viewModel::onSortChange,
+                onSortChange = onSortChange,
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -86,24 +124,46 @@ fun TracksScreen(
                 tracksState = tracksState,
                 isScanning = ready.isScanning,
                 playbackHighlight = playbackHighlight,
-                onTrackSelected = viewModel::onTrackSelected,
-                onPlayNext = viewModel::onPlayNext,
-                onAddToQueue = viewModel::onAddToQueue,
-                onRetry = viewModel::retryTracks,
-                onRescan = viewModel::rescanCurrentFolder,
-                onClearQuery = { viewModel.onSearchQueryChange("") },
+                onTrackSelected = onTrackSelected,
+                onPlayNext = onPlayNext,
+                onAddToQueue = onAddToQueue,
+                onRetry = onRetry,
+                onRescan = onRescan,
+                onClearQuery = onClearQuery,
                 modifier = Modifier.weight(1f),
             )
         }
     }
 }
 
+/**
+ * Playback failure banner.
+ *
+ * Isolated because it is the only consumer of the error stream: a failure
+ * appearing or being dismissed re-composes this tiny composable instead of the
+ * whole tab, and it costs nothing at all while playback is healthy.
+ */
+@Composable
+private fun PlaybackErrorHost(
+    state: State<String?>,
+    onDismiss: () -> Unit,
+) {
+    val message = state.value ?: return
+
+    Spacer(modifier = Modifier.height(8.dp))
+
+    PlaybackErrorBanner(
+        message = message,
+        onDismiss = onDismiss,
+    )
+}
+
 @Composable
 private fun TracksBody(
     tracksState: TracksUiState,
     isScanning: Boolean,
-    playbackHighlight: PlaybackHighlight?,
-    onTrackSelected: (Track) -> Unit,
+    playbackHighlight: State<PlaybackHighlight?>,
+    onTrackSelected: (Int) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onRetry: () -> Unit,
@@ -142,7 +202,7 @@ private fun TracksBody(
                 modifier = modifier,
             )
 
-            tracksState.tracks.isEmpty() -> MessageStatus(
+            tracksState.rows.isEmpty() -> MessageStatus(
                 title = "No Matches",
                 message = "No tracks match \"${tracksState.query}\".",
                 actionLabel = "Clear Search",
@@ -151,7 +211,7 @@ private fun TracksBody(
             )
 
             else -> TrackList(
-                tracksState = tracksState,
+                state = tracksState,
                 playbackHighlight = playbackHighlight,
                 onTrackSelected = onTrackSelected,
                 onPlayNext = onPlayNext,
@@ -164,36 +224,46 @@ private fun TracksBody(
 
 @Composable
 private fun TrackList(
-    tracksState: TracksUiState.Ready,
-    playbackHighlight: PlaybackHighlight?,
-    onTrackSelected: (Track) -> Unit,
+    state: TracksUiState.Ready,
+    playbackHighlight: State<PlaybackHighlight?>,
+    onTrackSelected: (Int) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Resolved once for the whole list: every row would otherwise read the
+    // colour scheme and typography from composition locals on its own.
+    val rowStyle = rememberTrackRowStyle()
+
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        items(
-            items = tracksState.tracks,
-            key = { it.uri },
+        itemsIndexed(
+            items = state.rows,
+            key = { _, row -> row.uri },
             // One row layout for the whole list: lets the lazy list reuse the
             // same composed nodes while scrolling a large library.
-            contentType = { "track" },
-        ) { track ->
-            val isCurrent = playbackHighlight?.trackUri == track.uri
-            val isPlaying = isCurrent && playbackHighlight?.isPlaying == true
-            val onClick = remember(track, onTrackSelected) { { onTrackSelected(track) } }
-            val onPlayNextAction = remember(track, onPlayNext) { { onPlayNext(track) } }
-            val onAddToQueueAction = remember(track, onAddToQueue) { { onAddToQueue(track) } }
-            TrackItem(
-                track = track,
-                isCurrent = isCurrent,
-                isPlaying = isPlaying,
-                onClick = onClick,
-                onPlayNext = onPlayNextAction,
-                onAddToQueue = onAddToQueueAction,
+            contentType = { _, _ -> TRACK_ROW_CONTENT_TYPE },
+        ) { index, row ->
+            // Filtered per row: a track change invalidates only the row that
+            // stopped being current and the one that became current, instead of
+            // every visible row (which is what reading the highlight in this
+            // lambda would do).
+            val rowHighlight by remember(row.uri) {
+                derivedStateOf {
+                    playbackHighlight.value?.takeIf { it.trackUri == row.uri }
+                }
+            }
+
+            TrackRow(
+                row = row,
+                style = rowStyle,
+                isCurrent = rowHighlight != null,
+                isPlaying = rowHighlight?.isPlaying == true,
+                onClick = { onTrackSelected(index) },
+                onPlayNext = { onPlayNext(state.tracks[index]) },
+                onAddToQueue = { onAddToQueue(state.tracks[index]) },
             )
         }
     }

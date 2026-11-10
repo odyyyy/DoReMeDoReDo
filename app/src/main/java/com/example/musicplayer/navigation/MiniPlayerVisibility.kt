@@ -17,4 +17,11 @@ internal fun shouldShowMiniPlayer(route: String?): Boolean = when (route) {
     else -> shouldShowBottomBar(route)
 }
 
-private val TopLevelRoutes: Set<String> = TopLevelDestination.entries.mapTo(mutableSetOf()) { it.route }
+/**
+ * Routes of the bottom-navigation tabs.
+ *
+ * Shared with `AppNavigation` so tab-switch detection compares against the same
+ * set the chrome uses, without rebuilding it per transition.
+ */
+internal val TopLevelRoutes: Set<String> =
+    TopLevelDestination.entries.mapTo(mutableSetOf()) { it.route }

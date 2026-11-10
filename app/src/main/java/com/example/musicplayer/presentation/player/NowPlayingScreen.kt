@@ -1,9 +1,5 @@
 package com.example.musicplayer.presentation.player
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -51,11 +47,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -67,14 +63,22 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.example.musicplayer.player.PlaybackRepeatMode
 import com.example.musicplayer.presentation.components.ArtworkImage
 import com.example.musicplayer.presentation.components.extractAudioFormat
 import com.example.musicplayer.presentation.components.formatDuration
 import kotlin.math.abs
 
-/** Length of the linear interpolation between two published positions. */
-private const val POSITION_ANIMATION_MS = 500
+/**
+ * Size, in pixels, of the ambient background image decoded for Now Playing.
+ *
+ * The cover is stretched over the whole screen, so a tiny bitmap is enough: the
+ * bilinear upscale produces the soft colour wash the blurred artwork used to
+ * provide, without an offscreen render pass and a large-radius GPU blur on every
+ * frame the layer is invalidated.
+ */
+private const val AMBIENT_ARTWORK_SIZE_PX = 96
 
 /**
  * How close a published position must be to the value the user seeked to before
@@ -103,6 +107,15 @@ fun NowPlayingScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val progress = viewModel.progress.collectAsStateWithLifecycle()
 
+    // One reference per action: rebuilt only when the ViewModel changes, so the
+    // transport controls receive identical lambdas across state updates.
+    val onTogglePlayPause = remember(viewModel) { viewModel::onTogglePlayPause }
+    val onNext = remember(viewModel) { viewModel::onNext }
+    val onPrevious = remember(viewModel) { viewModel::onPrevious }
+    val onToggleShuffle = remember(viewModel) { viewModel::onToggleShuffle }
+    val onCycleRepeatMode = remember(viewModel) { viewModel::onCycleRepeatMode }
+    val onSeekTo = remember(viewModel) { viewModel::onSeekTo }
+
     NowPlayingContent(
         state = state,
         // Deferred read: only the seek bar recomposes on a position tick.
@@ -110,12 +123,12 @@ fun NowPlayingScreen(
         onBackClicked = onBackClicked,
         onOpenQueue = onOpenQueue,
         onOpenAlbum = onOpenAlbum,
-        onTogglePlayPause = viewModel::onTogglePlayPause,
-        onNext = viewModel::onNext,
-        onPrevious = viewModel::onPrevious,
-        onToggleShuffle = viewModel::onToggleShuffle,
-        onCycleRepeatMode = viewModel::onCycleRepeatMode,
-        onSeekTo = viewModel::onSeekTo,
+        onTogglePlayPause = onTogglePlayPause,
+        onNext = onNext,
+        onPrevious = onPrevious,
+        onToggleShuffle = onToggleShuffle,
+        onCycleRepeatMode = onCycleRepeatMode,
+        onSeekTo = onSeekTo,
         modifier = modifier,
     )
 }
@@ -144,10 +157,12 @@ fun NowPlayingContent(
 ) {
     val colors = MaterialTheme.colorScheme
 
+    // The Scaffold behind this destination already paints the app background,
+    // so this screen deliberately does not paint another opaque full-screen
+    // layer: it would be drawn (and overdrawn) underneath the artwork wash on
+    // every frame.
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.background),
+        modifier = modifier.fillMaxSize(),
     ) {
         NowPlayingBackground(state = state)
 
@@ -333,10 +348,12 @@ fun NowPlayingContent(
 /**
  * Ambient background derived from the current cover.
  *
- * The artwork is drawn blurred behind the whole screen, with a background
- * gradient on top so metadata and controls keep their contrast. On Android
- * versions where [blur] has no effect the partial alpha and the scrim still
- * leave a soft colour wash instead of a distracting sharp image.
+ * The artwork is decoded at [AMBIENT_ARTWORK_SIZE_PX] and stretched behind the
+ * whole screen, with a background gradient on top so metadata and controls keep
+ * their contrast. Upscaling a tiny bitmap is effectively free and reads as a
+ * soft colour wash, which is why this no longer uses `Modifier.blur`: a
+ * full-screen large-radius blur forces an offscreen layer and a costly GPU pass
+ * whenever the layer is invalidated.
  */
 @Composable
 private fun NowPlayingBackground(
@@ -345,6 +362,8 @@ private fun NowPlayingBackground(
 ) {
     val colors = MaterialTheme.colorScheme
     val artworkUri = state?.artworkUri
+    val context = LocalContext.current
+
     // Rebuilt only when the surface colour changes; the gradient used to be
     // allocated on every recomposition of this background.
     val scrimBrush = remember(colors.background) {
@@ -357,15 +376,23 @@ private fun NowPlayingBackground(
         )
     }
 
+    val ambientRequest = remember(artworkUri, context) {
+        artworkUri?.takeIf { it.isNotBlank() }?.let { uri ->
+            ImageRequest.Builder(context)
+                .data(uri)
+                .size(AMBIENT_ARTWORK_SIZE_PX, AMBIENT_ARTWORK_SIZE_PX)
+                .build()
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
-        if (!artworkUri.isNullOrBlank()) {
+        if (ambientRequest != null) {
             AsyncImage(
-                model = artworkUri,
+                model = ambientRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(64.dp)
                     .alpha(0.75f),
             )
         }
@@ -431,11 +458,13 @@ private fun NowPlayingHeader(
 /**
  * Seek bar with elapsed/total time.
  *
- * The published position arrives twice a second, so the thumb is interpolated
- * linearly between two published values while playing; that interpolation is
- * confined to this composable. While the user scrubs — and until the player
- * reports a position close to the seek target — the scrubbed position is shown
- * instead, so the thumb never jumps back after a seek.
+ * The published position arrives twice a second. The bar is driven straight from
+ * that value instead of animating between ticks: a 500 ms tween on a bar that is
+ * hundreds of dp wide moves the thumb by a couple of pixels, so the animation was
+ * invisible while it recomposed this composable (and the Material slider) on
+ * every display frame for the whole track. While the user scrubs — and until the
+ * player reports a position close to the seek target — the scrubbed position is
+ * shown instead, so the thumb never jumps back after a seek.
  */
 @Composable
 private fun SeekBar(
@@ -457,21 +486,11 @@ private fun SeekBar(
         if (abs(reported - target) <= SEEK_SETTLE_TOLERANCE_MS) scrubbedMs = null
     }
 
-    val targetFraction = when {
+    val fraction = when {
         scrubbedMs != null -> seekPositionFraction(scrubbedMs ?: 0L, durationMs)
         current != null -> current.fraction
         else -> 0f
     }
-    val isPlaying = current?.isPlaying == true
-    val fraction by animateFloatAsState(
-        targetValue = targetFraction,
-        animationSpec = if (isPlaying && scrubbedMs == null) {
-            tween(durationMillis = POSITION_ANIMATION_MS, easing = LinearEasing)
-        } else {
-            snap()
-        },
-        label = "playbackPosition",
-    )
 
     Column(modifier = modifier.fillMaxWidth()) {
         Slider(
@@ -497,8 +516,8 @@ private fun SeekBar(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             // Whole seconds keep the label's arguments unchanged between
-            // animation frames, so Compose skips it and no string is formatted
-            // at 60 fps.
+            // position updates, so Compose skips it and no string is formatted
+            // more often than the clock actually changes.
             ElapsedTime(seconds = positionForFraction(fraction, durationMs) / 1_000L)
 
             val totalLabel = remember(durationMs) { formatDuration(durationMs) }

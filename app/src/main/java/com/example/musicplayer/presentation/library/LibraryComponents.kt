@@ -46,6 +46,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.musicplayer.domain.model.TrackSort
 
+/** Constant shapes, allocated once instead of per composition of the toolbar. */
+private val SearchFieldShape = RoundedCornerShape(14.dp)
+private val QueueBadgeShape = RoundedCornerShape(50)
+
 /**
  * Header shared by the Tracks and Albums tabs: the tab title, a quiet subtitle,
  * and the queue shortcut with its current size.
@@ -54,7 +58,7 @@ import com.example.musicplayer.domain.model.TrackSort
 fun LibraryTopBar(
     title: String,
     subtitle: String,
-    queueSize: Int,
+    queueSize: () -> Int,
     onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -84,43 +88,65 @@ fun LibraryTopBar(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        // The badge is a sibling of the IconButton instead of its content: the
-        // button clips its children to a circle, which cut off three-digit
-        // queue counts. Drawing the pill outside the button keeps any number
-        // (e.g. "305") fully visible.
-        Box {
-            IconButton(onClick = onOpenQueue) {
-                Icon(
-                    imageVector = Icons.Rounded.QueueMusic,
-                    contentDescription = if (queueSize > 0) {
-                        "Queue, $queueSize tracks"
-                    } else {
-                        "Queue"
-                    },
-                    tint = colors.onSurface,
-                )
-            }
+        // The queue count is read inside this leaf (through the provider) so a
+        // queue change re-composes the shortcut only, not the tab that hosts it.
+        QueueShortcut(
+            queueSize = queueSize,
+            onOpenQueue = onOpenQueue,
+        )
+    }
+}
 
-            if (queueSize > 0) {
-                Surface(
-                    color = colors.primary,
-                    contentColor = colors.onPrimary,
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 6.dp, y = (-2).dp),
-                ) {
-                    Text(
-                        text = queueSize.toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                    )
-                }
+/**
+ * Queue shortcut with its count badge.
+ *
+ * The badge is a sibling of the IconButton instead of its content: the button
+ * clips its children to a circle, which cut off three-digit queue counts.
+ * Drawing the pill outside the button keeps any number (e.g. "305") fully
+ * visible. The count is read here, not in the caller, so the surrounding screen
+ * is not invalidated when the queue changes length.
+ */
+@Composable
+private fun QueueShortcut(
+    queueSize: () -> Int,
+    onOpenQueue: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val count = queueSize()
+
+    Box(modifier = modifier) {
+        IconButton(onClick = onOpenQueue) {
+            Icon(
+                imageVector = Icons.Rounded.QueueMusic,
+                contentDescription = if (count > 0) {
+                    "Queue, $count tracks"
+                } else {
+                    "Queue"
+                },
+                tint = colors.onSurface,
+            )
+        }
+
+        if (count > 0) {
+            Surface(
+                color = colors.primary,
+                contentColor = colors.onPrimary,
+                shape = QueueBadgeShape,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 6.dp, y = (-2).dp),
+            ) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                )
             }
         }
     }
@@ -129,10 +155,14 @@ fun LibraryTopBar(
 /**
  * Search field with an icon clear action plus a sort menu that shows the active
  * order and an icon per option.
+ *
+ * @param query Deferred search text. It is read here instead of by the caller so
+ *   typing re-composes this bar only, not the list container (and its rows) that
+ *   sits below it.
  */
 @Composable
 fun SearchAndSortBar(
-    query: String,
+    query: () -> String,
     onQueryChange: (String) -> Unit,
     sort: TrackSort,
     onSortChange: (TrackSort) -> Unit,
@@ -140,6 +170,7 @@ fun SearchAndSortBar(
     showSort: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
+    val currentQuery = query()
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -147,11 +178,11 @@ fun SearchAndSortBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         OutlinedTextField(
-            value = query,
+            value = currentQuery,
             onValueChange = onQueryChange,
             modifier = Modifier.weight(1f),
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = SearchFieldShape,
             textStyle = MaterialTheme.typography.bodyMedium,
             placeholder = {
                 Text(
@@ -167,7 +198,7 @@ fun SearchAndSortBar(
                 )
             },
             trailingIcon = {
-                if (query.isNotEmpty()) {
+                if (currentQuery.isNotEmpty()) {
                     IconButton(onClick = { onQueryChange("") }) {
                         Icon(
                             imageVector = Icons.Rounded.Close,

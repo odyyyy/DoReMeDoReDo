@@ -4,10 +4,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.ui.Modifier
 import com.example.musicplayer.navigation.AppNavigation
 import com.example.musicplayer.player.PlayerController
 import com.example.musicplayer.ui.theme.DoReMeDoReDoTheme
@@ -25,13 +21,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             DoReMeDoReDoTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background,
-                    contentColor = MaterialTheme.colorScheme.onBackground,
-                ) {
-                    AppNavigation()
-                }
+                // No Surface here: the app-level Scaffold in AppNavigation paints
+                // the same background over the whole window. Stacking a second
+                // opaque full-screen layer underneath only adds overdraw to
+                // every frame. The window background from `themes.xml` covers
+                // the very first frame before Scaffold is laid out.
+                AppNavigation()
             }
         }
 

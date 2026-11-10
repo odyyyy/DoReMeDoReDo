@@ -474,6 +474,7 @@ When working on this repository:
 11. Report changed files, key implementation decisions, validation
     performed, and known limitations.
 12. Do not expand product scope without explicit approval.
+13. Do not mention physical testing device
 
 ## 16. Definition of Done
 

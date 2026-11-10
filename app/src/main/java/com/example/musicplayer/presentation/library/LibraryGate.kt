@@ -78,10 +78,15 @@ fun LibraryGate(
                 )
             } else {
                 // Artwork references are content addressed, so a rescan can
-                // restore a missing image under the same URI. Bumping the
-                // revision when the scan lifecycle changes makes rows that
-                // already showed a placeholder retry the load.
-                val artworkRevision = remember(state.scanState) { Any() }
+                // restore a missing image under the same URI. The revision token
+                // is keyed on the cheap `isScanning` flag instead of the whole
+                // `ScanState`: a `ScanState.Completed` carries the full scan
+                // result, so using it as a `remember` key would run a structural
+                // equality over every discovered file on each recomposition of
+                // this gate. The flag flips when a scan starts and when it
+                // finishes, which is exactly when stored artwork may have been
+                // rewritten.
+                val artworkRevision = remember(state.isScanning) { Any() }
                 CompositionLocalProvider(LocalArtworkRevision provides artworkRevision) {
                     content(state)
                 }

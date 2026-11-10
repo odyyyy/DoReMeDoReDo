@@ -1,6 +1,7 @@
 package com.example.musicplayer.presentation.album
 
-import androidx.compose.foundation.background
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -25,6 +26,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -37,9 +39,9 @@ import com.example.musicplayer.domain.model.Album
 import com.example.musicplayer.presentation.components.ArtworkImage
 import com.example.musicplayer.presentation.components.MessageStatus
 import com.example.musicplayer.presentation.components.PlaybackErrorBanner
-import com.example.musicplayer.presentation.components.TrackItem
+import com.example.musicplayer.presentation.components.TrackRow
 import com.example.musicplayer.presentation.components.formatDuration
-import com.example.musicplayer.presentation.library.PlaybackHighlight
+import com.example.musicplayer.presentation.components.rememberTrackRowStyle
 
 /**
  * Album Details screen displaying an album's artwork, metadata, play action, and
@@ -54,13 +56,24 @@ fun AlbumScreen(
     viewModel: AlbumViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val playbackHighlight by viewModel.playbackHighlight.collectAsStateWithLifecycle()
+    // Kept as a `State` object: it is read per row (through a derived value), so
+    // a track change does not invalidate the album header or the whole screen.
+    val playbackHighlight = viewModel.playbackHighlight.collectAsStateWithLifecycle()
     val playbackError by viewModel.playbackError.collectAsStateWithLifecycle()
+
+    // Stable wrappers: method references allocate on every composition, which
+    // would invalidate the action passed to each visible row.
+    val onTrackSelected = remember(viewModel) { viewModel::onTrackSelected }
+    val onPlayNext = remember(viewModel) { viewModel::onPlayNext }
+    val onAddToQueue = remember(viewModel) { viewModel::onAddToQueue }
+    val onPlayAlbum = remember(viewModel) { { viewModel.playAlbum() } }
+    val onDismissPlaybackError = remember(viewModel) { viewModel::dismissPlaybackError }
+    // Resolved once for the album's list instead of once per row.
+    val rowStyle = rememberTrackRowStyle()
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 16.dp),
     ) {
         Spacer(modifier = Modifier.height(8.dp))
@@ -72,72 +85,90 @@ fun AlbumScreen(
         if (playbackError != null) {
             PlaybackErrorBanner(
                 message = playbackError.orEmpty(),
-                onDismiss = viewModel::dismissPlaybackError,
+                onDismiss = onDismissPlaybackError,
             )
             Spacer(modifier = Modifier.height(8.dp))
         }
 
-        when (val state = uiState) {
-            is AlbumUiState.Loading -> Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(
-                    color = MaterialTheme.colorScheme.primary,
-                    strokeWidth = 2.dp,
-                )
-            }
-
-            is AlbumUiState.NotFound -> Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center,
-            ) {
-                MessageStatus(
-                    title = "Album Not Found",
-                    message = "This album is no longer in the library.",
-                    actionLabel = "Back to Library",
-                    onAction = onBackClicked,
-                    isError = true,
-                )
-            }
-
-            is AlbumUiState.Ready -> {
-                AlbumHeader(
-                    album = state.album,
-                    totalDurationMs = state.totalDurationMs,
-                    onPlayClicked = { viewModel.playAlbum() },
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+        Crossfade(
+            targetState = uiState,
+            animationSpec = tween(200),
+            label = "AlbumStateCrossfade",
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) { state ->
+            when (state) {
+                is AlbumUiState.Loading -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    items(
-                        items = state.tracks,
-                        key = { it.uri },
-                        contentType = { "albumTrack" },
-                    ) { track ->
-                        val isCurrent = playbackHighlight?.trackUri == track.uri
-                        val isPlaying = isCurrent && playbackHighlight?.isPlaying == true
-                        val onClick = remember(track) { { viewModel.onTrackSelected(track) } }
-                        val onPlayNextAction = remember(track) { { viewModel.onPlayNext(track) } }
-                        val onAddToQueueAction = remember(track) { { viewModel.onAddToQueue(track) } }
-                        TrackItem(
-                            track = track,
-                            isCurrent = isCurrent,
-                            isPlaying = isPlaying,
-                            onClick = onClick,
-                            onPlayNext = onPlayNextAction,
-                            onAddToQueue = onAddToQueueAction,
-                        )
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 2.dp,
+                    )
+                }
+
+                is AlbumUiState.NotFound -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MessageStatus(
+                        title = "Album Not Found",
+                        message = "This album is no longer in the library.",
+                        actionLabel = "Back to Library",
+                        onAction = onBackClicked,
+                        isError = true,
+                    )
+                }
+
+                is AlbumUiState.Ready -> Column(modifier = Modifier.fillMaxSize()) {
+                    AlbumHeader(
+                        album = state.album,
+                        totalDurationMs = state.totalDurationMs,
+                        onPlayClicked = onPlayAlbum,
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        itemsIndexed(
+                            items = state.rows,
+                            key = { _, row -> row.uri },
+                            contentType = { _, _ -> "albumTrack" },
+                        ) { index, row ->
+                            // Per-row filter: a track change invalidates only the
+                            // row that stopped being current and the one that
+                            // became current, not every visible row.
+                            val rowHighlight by remember(row.uri) {
+                                derivedStateOf {
+                                    playbackHighlight.value?.takeIf { it.trackUri == row.uri }
+                                }
+                            }
+                            val onClick = remember(index, onTrackSelected) {
+                                { onTrackSelected(index) }
+                            }
+                            val onPlayNextAction = remember(index, onPlayNext) {
+                                { onPlayNext(state.tracks[index]) }
+                            }
+                            val onAddToQueueAction = remember(index, onAddToQueue) {
+                                { onAddToQueue(state.tracks[index]) }
+                            }
+                            TrackRow(
+                                row = row,
+                                style = rowStyle,
+                                isCurrent = rowHighlight != null,
+                                isPlaying = rowHighlight?.isPlaying == true,
+                                onClick = onClick,
+                                onPlayNext = onPlayNextAction,
+                                onAddToQueue = onAddToQueueAction,
+                            )
+                        }
                     }
                 }
             }

@@ -1,12 +1,18 @@
 package com.example.musicplayer.navigation
 
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -20,8 +26,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -36,6 +45,7 @@ import com.example.musicplayer.presentation.library.LibraryViewModel
 import com.example.musicplayer.presentation.library.TracksScreen
 import com.example.musicplayer.presentation.player.MiniPlayerHost
 import com.example.musicplayer.presentation.player.NowPlayingScreen
+import com.example.musicplayer.presentation.player.PlayerViewModel
 import com.example.musicplayer.presentation.queue.QueueScreen
 import com.example.musicplayer.presentation.settings.SettingsScreen
 
@@ -50,17 +60,42 @@ import com.example.musicplayer.presentation.settings.SettingsScreen
  * [shouldShowMiniPlayer]) and the Scaffold reserves their height as content
  * padding, so screen content is never covered.
  *
- * The library [LibraryViewModel] is created once at this level and shared by the
- * tabs, so switching tabs never re-triggers a folder check or a scan.
+ * Two ViewModels live at this level and are shared by every destination:
+ * - [LibraryViewModel], so switching tabs never re-triggers a folder check or a
+ *   scan,
+ * - [PlayerViewModel], so the Mini Player and Now Playing observe one playback
+ *   projection instead of one per destination.
  */
 @Composable
 fun AppNavigation(
     modifier: Modifier = Modifier,
     libraryViewModel: LibraryViewModel = hiltViewModel(),
+    playerViewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+
+    // Navigation callbacks are hoisted: the NavHost re-composes on every
+    // back-stack change, and a fresh lambda on each pass would invalidate the
+    // whole destination screen, list content included.
+    val onOpenQueue = remember(navController) {
+        { navController.navigate(Routes.QUEUE) }
+    }
+    val onOpenNowPlaying = remember(navController) {
+        {
+            navController.navigate(Routes.NOW_PLAYING) {
+                // Repeated taps on the panel must not stack screens.
+                launchSingleTop = true
+            }
+        }
+    }
+    val onNavigateTab = remember(navController) {
+        { destination: TopLevelDestination -> navController.navigateToTab(destination) }
+    }
+    val onAlbumSelected = remember(navController) {
+        { albumId: String -> navController.navigate(Routes.albumDetail(albumId)) }
+    }
 
     Scaffold(
         // imePadding keeps the Mini Player and the tabs reachable while the
@@ -71,26 +106,33 @@ fun AppNavigation(
         containerColor = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
+            // The bar and the Mini Player animate on their own (tab indicator,
+            // playback progress line). A dedicated graphics layer keeps those
+            // invalidations inside the bar, so a nav-bar animation frame
+            // re-records this strip instead of the whole library screen behind
+            // it.
             Column(
-                modifier = Modifier.windowInsetsPadding(
-                    WindowInsets.navigationBars.only(WindowInsetsSides.Bottom),
-                ),
+                modifier = Modifier
+                    .windowInsetsPadding(
+                        WindowInsets.navigationBars.only(WindowInsetsSides.Bottom),
+                    )
+                    .graphicsLayer(),
             ) {
                 if (shouldShowMiniPlayer(currentRoute)) {
                     MiniPlayerHost(
-                        onOpenNowPlaying = {
-                            navController.navigate(Routes.NOW_PLAYING) {
-                                // Repeated taps on the panel must not stack screens.
-                                launchSingleTop = true
-                            }
-                        },
+                        viewModel = playerViewModel,
+                        onOpenNowPlaying = onOpenNowPlaying,
                     )
                 }
 
-                if (shouldShowBottomBar(currentRoute)) {
+                AnimatedVisibility(
+                    visible = shouldShowBottomBar(currentRoute),
+                    enter = fadeIn(animationSpec = tween(NAVIGATION_ANIMATION_MS)),
+                    exit = fadeOut(animationSpec = tween(NAVIGATION_ANIMATION_MS)),
+                ) {
                     AppBottomBar(
                         currentRoute = currentRoute,
-                        onNavigate = navController::navigateToTab,
+                        onNavigate = onNavigateTab,
                     )
                 }
             }
@@ -99,65 +141,49 @@ fun AppNavigation(
         NavHost(
             navController = navController,
             startDestination = Routes.TRACKS,
+            // No graphicsLayer() here: a permanent layer for the whole host
+            // would keep a full-screen RenderNode alive and re-record it on
+            // every frame, while the transition animations already provide the
+            // layers they need.
             modifier = Modifier.padding(innerPadding),
-            // A pushed screen slides a short distance in from the right and the
-            // outgoing one slides slightly left, so opening a detail screen
-            // reads as forward motion without compositing two faded layers on
-            // every frame.
-            //
-            // Top-level tab switches are a plain cross-fade: Tracks, Albums and
-            // Settings are lateral moves, and a fade avoids the extra graphics
-            // layer (and re-rasterization) a scale animation needs. Both are
-            // deliberately short, because the frame budget should go to the
-            // incoming screen's content, not to motion.
+            // Tab switches swap instantly. Cross-fading (or sliding) between tabs
+            // means every transition frame draws both screens, and the previous
+            // tab would be visible behind the incoming one. Detail screens keep
+            // the push slide; Back stays instant.
             enterTransition = {
-                if (isTabSwitch(
-                        initialState.destination.route,
-                        targetState.destination.route,
-                    )
-                ) {
-                    fadeIn(animationSpec = tween(TAB_ENTER_ANIMATION_MS))
-                } else {
-                    slideInHorizontally(
-                        animationSpec = tween(NAVIGATION_ANIMATION_MS),
-                    ) { fullWidth -> fullWidth / PUSH_SLIDE_FRACTION }
-                }
+                if (isTabChange()) EnterTransition.None else pushEnter()
             },
             exitTransition = {
-                if (isTabSwitch(
-                        initialState.destination.route,
-                        targetState.destination.route,
-                    )
-                ) {
-                    fadeOut(animationSpec = tween(TAB_EXIT_ANIMATION_MS))
-                } else {
-                    slideOutHorizontally(
-                        animationSpec = tween(NAVIGATION_ANIMATION_MS),
-                    ) { fullWidth -> -fullWidth / PUSH_SLIDE_FRACTION }
-                }
+                if (isTabChange()) ExitTransition.None else pushExit()
             },
-            // Back returns to the previous screen immediately, with no
-            // transition, so the system Back button and gesture feel instant.
             popEnterTransition = { EnterTransition.None },
             popExitTransition = { ExitTransition.None },
         ) {
             composable(Routes.TRACKS) {
-                TracksScreen(
-                    viewModel = libraryViewModel,
-                    onOpenQueue = { navController.navigate(Routes.QUEUE) },
-                )
+                DestinationSurface {
+                    TracksScreen(
+                        viewModel = libraryViewModel,
+                        onOpenQueue = onOpenQueue,
+                    )
+                }
             }
 
             composable(Routes.ALBUMS) {
-                AlbumsScreen(
-                    viewModel = libraryViewModel,
-                    onAlbumSelected = { albumId -> navController.navigate(Routes.albumDetail(albumId)) },
-                    onOpenQueue = { navController.navigate(Routes.QUEUE) },
-                )
+                DestinationSurface {
+                    AlbumsScreen(
+                        viewModel = libraryViewModel,
+                        onAlbumSelected = onAlbumSelected,
+                        onOpenQueue = onOpenQueue,
+                    )
+                }
             }
 
             composable(Routes.SETTINGS) {
-                SettingsScreen(viewModel = libraryViewModel)
+                DestinationSurface {
+                    SettingsScreen(
+                        viewModel = libraryViewModel,
+                    )
+                }
             }
 
             composable(
@@ -166,27 +192,59 @@ fun AppNavigation(
                     navArgument("albumId") { type = NavType.StringType },
                 ),
             ) {
-                AlbumScreen(
-                    onBackClicked = { navController.popBackStack() },
-                )
+                DestinationSurface {
+                    AlbumScreen(
+                        onBackClicked = { navController.popBackStack() },
+                    )
+                }
             }
 
             composable(Routes.NOW_PLAYING) {
-                NowPlayingScreen(
-                    onBackClicked = { navController.popBackStack() },
-                    onOpenQueue = { navController.navigate(Routes.QUEUE) },
-                    onOpenAlbum = { albumKey ->
-                        navController.navigate(Routes.albumDetail(albumKey))
-                    },
-                )
+                DestinationSurface {
+                    NowPlayingScreen(
+                        viewModel = playerViewModel,
+                        onBackClicked = { navController.popBackStack() },
+                        onOpenQueue = { navController.navigate(Routes.QUEUE) },
+                        onOpenAlbum = { albumKey ->
+                            navController.navigate(Routes.albumDetail(albumKey))
+                        },
+                    )
+                }
             }
 
             composable(Routes.QUEUE) {
-                QueueScreen(
-                    onBackClicked = { navController.popBackStack() },
-                )
+                DestinationSurface {
+                    QueueScreen(
+                        onBackClicked = { navController.popBackStack() },
+                    )
+                }
             }
         }
+    }
+}
+
+/**
+ * Opaque backing of one navigation destination.
+ *
+ * Navigation keeps the outgoing destination composed underneath the incoming
+ * one for at least the arrival frame of every transition, and for the whole push
+ * slide. The screens deliberately do not paint a background of their own (the
+ * shared `Scaffold` used to do it), so without this layer the previous
+ * destination is visible through row gaps, list padding and empty areas while
+ * the new one arrives. That reads as two screens stacked on top of each other;
+ * painting the window background here makes every destination solid.
+ *
+ * It is one full-screen fill per destination, which is the minimum needed to
+ * make overlapping screens opaque.
+ */
+@Composable
+private fun DestinationSurface(content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        content()
     }
 }
 
@@ -205,26 +263,44 @@ private fun NavHostController.navigateToTab(destination: TopLevelDestination) {
 }
 
 /**
+ * True when the pending transition moves between bottom-navigation tabs.
+ *
+ * A null initial route is treated as a tab switch too: it only happens while the
+ * host is settling (for example after state restoration), and sliding from an
+ * unknown screen between two tabs is always the wrong motion.
+ */
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.isTabChange(): Boolean =
+    isTabSwitch(initialState.destination.route, targetState.destination.route)
+
+/** Entrance of a detail screen: a short slide in from the right. */
+private fun pushEnter(): EnterTransition = slideInHorizontally(
+    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+) { fullWidth -> fullWidth / PUSH_SLIDE_FRACTION } + fadeIn(
+    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = LinearOutSlowInEasing),
+)
+
+/** Exit of the screen a detail screen is opened from: the opposite slide. */
+private fun pushExit(): ExitTransition = slideOutHorizontally(
+    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+) { fullWidth -> -fullWidth / PUSH_SLIDE_FRACTION } + fadeOut(
+    animationSpec = tween(NAVIGATION_ANIMATION_MS),
+)
+
+/**
  * True when both destinations are bottom-navigation tabs, i.e. the navigation
  * is a lateral tab switch rather than opening a detail screen.
  */
 private fun isTabSwitch(initialRoute: String?, targetRoute: String?): Boolean {
-    val tabs = TopLevelDestination.entries
-    return tabs.any { it.route == initialRoute } && tabs.any { it.route == targetRoute }
+    if (targetRoute !in TopLevelRoutes) return false
+    return initialRoute == null || initialRoute in TopLevelRoutes
 }
 
 /** Duration of the horizontal screen slide used for push navigation. */
-private const val NAVIGATION_ANIMATION_MS = 120
+private const val NAVIGATION_ANIMATION_MS = 220
 
 /**
- * Divisor applied to the screen width for the push slide. A quarter-width
+ * Divisor applied to the screen width for the push slide. A fifth-width
  * travel keeps the motion readable while drawing far less off-screen content
  * than a full-width slide.
  */
-private const val PUSH_SLIDE_FRACTION = 4
-
-/** Incoming tab fade duration. */
-private const val TAB_ENTER_ANIMATION_MS = 120
-
-/** Outgoing tab fades out faster so the new tab becomes readable sooner. */
-private const val TAB_EXIT_ANIMATION_MS = 70
+private const val PUSH_SLIDE_FRACTION = 5

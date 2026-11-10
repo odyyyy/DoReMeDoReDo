@@ -4,6 +4,8 @@ import com.example.musicplayer.domain.model.Track
 import com.example.musicplayer.domain.model.TrackSort
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -148,6 +150,22 @@ class GetTracksUseCaseTest {
         val result = filterAndSortTracks(library, "artist", TrackSort.DURATION)
         assertEquals(listOf(100L, 200L, 300L), result.map { it.durationMs })
         assertEquals(3, result.size)
+    }
+
+    @Test
+    fun `an already ordered library is returned without copying`() {
+        // The default view: no query, title order, library already title-ordered.
+        val result = filterAndSortTracks(library, "", TrackSort.TITLE)
+
+        assertSame(library, result)
+    }
+
+    @Test
+    fun `a reordered library is still copied and sorted`() {
+        val result = filterAndSortTracks(library, "", TrackSort.DURATION)
+
+        assertNotSame(library, result)
+        assertEquals(listOf(100L, 200L, 300L), result.map { it.durationMs })
     }
 
     @Test
