@@ -2,6 +2,7 @@ package com.example.musicplayer.presentation.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,8 +25,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -52,7 +57,10 @@ private val MiniPlayerHeight = 64.dp
  * @param state Current compact playback state.
  * @param onOpenNowPlaying Invoked when the panel body (not a control) is tapped.
  * @param onTogglePlayPause Toggles play/pause on the service player.
+ * @param onPrevious Skips to the previous queue item; also triggered by a
+ *   rightward swipe over the panel.
  * @param onNext Skips to the next queue item; only offered when [PlayerUiState.hasNext].
+ *   Also triggered by a leftward swipe over the panel.
  * @param progress Deferred playback position. It is read by the thin progress
  *   line only, so position ticks never recompose the whole panel.
  */
@@ -61,11 +69,13 @@ fun MiniPlayer(
     state: PlayerUiState,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onPrevious: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
     progress: () -> PlaybackProgress? = { null },
 ) {
     val colors = MaterialTheme.colorScheme
+    val dragOffset = remember { mutableStateOf(0f) }
 
     Column(
         modifier = modifier
@@ -80,6 +90,24 @@ fun MiniPlayer(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(MiniPlayerHeight)
+                .pointerInput(Unit) {
+                    val swipeThreshold = 32f
+                    detectHorizontalDragGestures(
+                        onDragCancel = { dragOffset.value = 0f },
+                        onDragEnd = {
+                            val offset = dragOffset.value
+                            dragOffset.value = 0f
+                            when {
+                                offset.compareTo(-swipeThreshold) < 0 -> onNext()
+                                offset.compareTo(swipeThreshold) > 0 -> onPrevious()
+                            }
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            dragOffset.value = (dragOffset.value + dragAmount)
+                                .coerceIn(-swipeThreshold * 2, swipeThreshold * 2)
+                        },
+                    )
+                }
                 .clickable(
                     onClickLabel = "Open Now Playing",
                     onClick = onOpenNowPlaying,

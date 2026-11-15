@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -21,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,12 +41,12 @@ import com.example.musicplayer.presentation.library.TracksUiState
 import com.example.musicplayer.presentation.library.rememberFolderPicker
 
 /**
- * Settings tab: the music folder (select, change, rescan) and the state of the
- * indexed library.
+ * Settings tab: the music folder (select, change, rescan), audio preferences,
+ * and the state of the indexed library.
  *
- * Folder management lives here instead of on the browsing tabs so the Tracks and
- * Albums screens stay about music, and every folder action is in one predictable
- * place.
+ * Folder management and audio playback preferences live here instead of on the
+ * browsing tabs so the Tracks and Albums screens stay focused on music, and every
+ * setting is in one predictable place.
  */
 @Composable
 fun SettingsScreen(
@@ -53,6 +55,7 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val tracksState by viewModel.tracksUiState.collectAsStateWithLifecycle()
+    val isVolumeNormalizationEnabled by viewModel.isVolumeNormalizationEnabled.collectAsStateWithLifecycle()
 
     // Stable wrappers so the folder cards are not invalidated by a fresh method
     // reference on every recomposition of the tab.
@@ -60,6 +63,9 @@ fun SettingsScreen(
     val onClearFolder = remember(viewModel) { viewModel::onClearFolder }
     val onRescan = remember(viewModel) { viewModel::rescanCurrentFolder }
     val selectFolder = rememberFolderPicker(onFolderSelected)
+    val onVolumeNormalizationChanged = remember(viewModel) {
+        { enabled: Boolean -> viewModel.setVolumeNormalizationEnabled(enabled) }
+    }
 
     Column(
         modifier = modifier
@@ -75,7 +81,7 @@ fun SettingsScreen(
         )
 
         Text(
-            text = "Music folder and library",
+            text = "Music folder, audio playback, and library",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -109,12 +115,57 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    AudioSettingsCard(
+                        isVolumeNormalizationEnabled = isVolumeNormalizationEnabled,
+                        onVolumeNormalizationChanged = onVolumeNormalizationChanged,
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
                     LibraryCard(
                         state = state,
                         indexedTracks = (tracksState as? TracksUiState.Ready)?.totalTracks ?: 0,
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AudioSettingsCard(
+    isVolumeNormalizationEnabled: Boolean,
+    onVolumeNormalizationChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+
+    SettingsCard(
+        icon = Icons.Rounded.GraphicEq,
+        title = "Audio",
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Volume normalization",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                )
+                Text(
+                    text = "Equalize volume level across all tracks",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+
+            Switch(
+                checked = isVolumeNormalizationEnabled,
+                onCheckedChange = onVolumeNormalizationChanged,
+            )
         }
     }
 }

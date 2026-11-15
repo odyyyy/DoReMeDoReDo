@@ -11,6 +11,7 @@ import com.example.musicplayer.domain.model.SelectedFolder
 import com.example.musicplayer.domain.model.Track
 import com.example.musicplayer.domain.model.TrackSort
 import com.example.musicplayer.domain.repository.ScanStatusRepository
+import com.example.musicplayer.domain.repository.SettingsRepository
 import com.example.musicplayer.domain.usecase.GetAlbumsUseCase
 import com.example.musicplayer.domain.usecase.GetSelectedFolderUseCase
 import com.example.musicplayer.domain.usecase.GetTracksUseCase
@@ -51,7 +52,17 @@ class LibraryViewModel @Inject constructor(
     private val getTracksUseCase: GetTracksUseCase,
     private val getAlbumsUseCase: GetAlbumsUseCase,
     private val playerController: PlayerController,
+    private val settingsRepository: SettingsRepository,
 ) : ViewModel() {
+
+    val isVolumeNormalizationEnabled: StateFlow<Boolean> = settingsRepository.isVolumeNormalizationEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    fun setVolumeNormalizationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setVolumeNormalizationEnabled(enabled)
+        }
+    }
 
     private val _uiState = MutableStateFlow<LibraryUiState>(LibraryUiState.Loading)
 
