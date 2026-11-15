@@ -5,6 +5,9 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -14,8 +17,16 @@ import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.example.musicplayer.MainActivity
+import com.example.musicplayer.domain.repository.SettingsRepository
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Background playback service and the single owner of the app's ExoPlayer.
@@ -46,10 +57,16 @@ import com.google.common.util.concurrent.ListenableFuture
  * `TASKS.md` (Task 18) for the documented limitation and the Media3
  * `onPlaybackResumption` path that would restore it.
  */
+@AndroidEntryPoint
 @UnstableApi
 class PlaybackService : MediaSessionService() {
 
+    @Inject
+    lateinit var settingsRepository: SettingsRepository
+
     private var mediaSession: MediaSession? = null
+    private var volumeNormalizer: VolumeNormalizer? = null
+    private var serviceJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -71,6 +88,31 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
+        val normalizer = VolumeNormalizer(player)
+        volumeNormalizer = normalizer
+
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                normalizer.onAudioSessionIdChanged(audioSessionId)
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                normalizer.onMediaItemTransition(mediaItem)
+            }
+
+            override fun onMetadata(metadata: Metadata) {
+                normalizer.onMetadata(metadata)
+            }
+        })
+
+        val job = SupervisorJob()
+        serviceJob = job
+        CoroutineScope(Dispatchers.Main + job).launch {
+            settingsRepository.isVolumeNormalizationEnabled.collect { enabled ->
+                normalizer.isEnabled = enabled
+            }
+        }
+
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(openAppPendingIntent())
             .setCallback(PlaybackSessionCallback())
@@ -81,6 +123,10 @@ class PlaybackService : MediaSessionService() {
         mediaSession
 
     override fun onDestroy() {
+        serviceJob?.cancel()
+        serviceJob = null
+        volumeNormalizer?.release()
+        volumeNormalizer = null
         mediaSession?.run {
             player.release()
             release()

@@ -32,12 +32,14 @@ fun MiniPlayerHost(
     // recomposed together with the current destination; fresh method references
     // here would invalidate it on every unrelated navigation change.
     val onTogglePlayPause = remember(viewModel) { viewModel::onTogglePlayPause }
+    val onPrevious = remember(viewModel) { viewModel::onPrevious }
     val onNext = remember(viewModel) { viewModel::onNext }
 
     MiniPlayer(
         state = miniPlayerState,
         onOpenNowPlaying = onOpenNowPlaying,
         onTogglePlayPause = onTogglePlayPause,
+        onPrevious = onPrevious,
         onNext = onNext,
         modifier = modifier,
         // Deferred read: only the thin progress line recomposes per tick.
