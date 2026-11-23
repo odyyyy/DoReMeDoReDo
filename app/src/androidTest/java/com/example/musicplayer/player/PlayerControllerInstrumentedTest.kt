@@ -1,6 +1,8 @@
 package com.example.musicplayer.player
 
+import android.content.ContentValues
 import android.net.Uri
+import android.provider.MediaStore
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -32,6 +34,7 @@ class PlayerControllerInstrumentedTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private lateinit var controller: PlayerController
     private val createdFiles = mutableListOf<File>()
+    private val mediaStoreUris = mutableListOf<Uri>()
 
     private val diagScope = CoroutineScope(Dispatchers.Default)
 
@@ -54,6 +57,8 @@ class PlayerControllerInstrumentedTest {
     fun tearDown() {
         controller.pause()
         createdFiles.forEach { it.delete() }
+        mediaStoreUris.forEach { uri -> runCatching { context.contentResolver.delete(uri, null, null) } }
+        mediaStoreUris.clear()
     }
 
     @Test
@@ -454,7 +459,148 @@ class PlayerControllerInstrumentedTest {
         assertEquals(third.uri, afterInvalidSelection.queue.currentItem?.mediaId)
     }
 
-    /** A 30 s silent WAV track so playback never advances mid-test. */
+    /**
+     * A single-file CUE album is one audio file split into several tracks that
+     * share a URI (differing only by a `#cue%2F<n>` fragment) with a start offset
+     * in the file. The first split has offset 0, which historically made it play
+     * the whole file; every split must instead be bounded to its own interval by
+     * the clipping window and advance on its own.
+     */
+    @Test
+    fun cueAlbum_boundsTheFirstSplitAndAdvancesThroughTheSharedFile() = runBlocking {
+        withTimeout(CONNECT_TIMEOUT_MS) {
+            controller.state.first { it.isConnected }
+        }
+
+        // One 3-second file, cut into three 1-second cue tracks.
+        val file = TestTracks.wavFile(
+            context = context,
+            name = "cue-${System.nanoTime()}.wav",
+            durationMs = 3_000,
+        ).also { createdFiles += it }
+        val baseUri = Uri.fromFile(file).toString()
+        val tracks = listOf(
+            cueTrack(baseUri, index = 1, title = "Split 1", offsetMs = 0L),
+            cueTrack(baseUri, index = 2, title = "Split 2", offsetMs = 1_000L),
+            cueTrack(baseUri, index = 3, title = "Split 3", offsetMs = 2_000L),
+        )
+
+        controller.setQueue(tracks, startIndex = 0)
+
+        val first = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { it.isPlaying && it.currentTrack?.title == "Split 1" }
+        }
+        // The first split reports its own ~1 s interval, not the whole 3 s file.
+        assertTrue(
+            "Expected the first CUE split to be about 1000 ms, was ${first.durationMs}",
+            first.durationMs in 800..1_200,
+        )
+
+        // It must advance to the second split without a manual skip.
+        val second = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { it.currentTrack?.title == "Split 2" }
+        }
+        assertEquals(1, second.queue.currentIndex)
+        assertTrue(
+            "Expected the second CUE split to be about 1000 ms, was ${second.durationMs}",
+            second.durationMs in 800..1_200,
+        )
+    }
+
+    /**
+     * Plays a track through a real `content://` (MediaStore) URI, the same kind
+     * of URI the scanned library uses, to make sure switching the service to
+     * `DefaultMediaSourceFactory` did not break content-provider playback.
+     */
+    @Test
+    fun contentUriTrack_startsPlayback() = runBlocking {
+        withTimeout(CONNECT_TIMEOUT_MS) {
+            controller.state.first { it.isConnected }
+        }
+
+        val uri = insertWavToMediaStore("regular-${System.nanoTime()}.wav", durationMs = 4_000)
+        val track = Track(
+            uri = uri.toString(),
+            title = "Content Track",
+            artist = "Test Artist",
+            album = "Test Album",
+            durationMs = 4_000L,
+            albumId = "album-content",
+            artworkUri = null,
+            dateAdded = 0L,
+        )
+
+        controller.setQueue(listOf(track), startIndex = 0)
+
+        val playing = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { it.isPlaying && it.currentTrack?.title == "Content Track" }
+        }
+        assertTrue("Expected a positive duration, was ${playing.durationMs}", playing.durationMs > 0L)
+        assertEquals(null, playing.playbackError)
+    }
+
+    /**
+     * The same CUE first-split scenario, but over a `content://` URI. This is the
+     * combination the shipped app uses, and clipping needs the source to be
+     * seekable for a non-zero clip start.
+     */
+    @Test
+    fun contentUriCueAlbum_boundsAndAdvancesTheFirstSplit() = runBlocking {
+        withTimeout(CONNECT_TIMEOUT_MS) {
+            controller.state.first { it.isConnected }
+        }
+
+        val uri = insertWavToMediaStore("cue-${System.nanoTime()}.wav", durationMs = 3_000)
+        val baseUri = uri.toString()
+        val tracks = listOf(
+            cueTrack(baseUri, index = 1, title = "Split 1", offsetMs = 0L),
+            cueTrack(baseUri, index = 2, title = "Split 2", offsetMs = 1_000L),
+        )
+
+        controller.setQueue(tracks, startIndex = 0)
+
+        val first = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { it.isPlaying && it.currentTrack?.title == "Split 1" }
+        }
+        assertTrue(
+            "Expected the first content CUE split to be about 1000 ms, was ${first.durationMs}",
+            first.durationMs in 800..1_200,
+        )
+        assertEquals(null, first.playbackError)
+
+        val second = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { it.currentTrack?.title == "Split 2" }
+        }
+        assertEquals(1, second.queue.currentIndex)
+    }
+
+    /** Inserts a silent WAV into MediaStore and returns its content URI. */
+    private fun insertWavToMediaStore(name: String, durationMs: Int): Uri {
+        val source = TestTracks.wavFile(context, name, durationMs)
+        val resolver = context.contentResolver
+        val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val values = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, name)
+            put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
+            put(MediaStore.Audio.Media.RELATIVE_PATH, "Music/DoremeTest")
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
+        }
+        val uri = requireNotNull(resolver.insert(collection, values)) { "MediaStore insert failed" }
+        try {
+            resolver.openOutputStream(uri)?.use { output ->
+                source.inputStream().use { input -> input.copyTo(output) }
+            }
+            values.clear()
+            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } finally {
+            source.delete()
+        }
+        mediaStoreUris += uri
+        return uri
+    }
+
+    /** A silent WAV track so playback never advances mid-test. */
     private fun wavTrack(name: String, title: String): Track {
         val file = TestTracks.wavFile(
             context = context,
@@ -462,6 +608,25 @@ class PlayerControllerInstrumentedTest {
         ).also { createdFiles += it }
         return TestTracks.track(file, title)
     }
+
+    /** One split of [baseUri], mirroring the scanner's `#cue%2F<n>` URI form. */
+    private fun cueTrack(
+        baseUri: String,
+        index: Int,
+        title: String,
+        offsetMs: Long,
+        durationMs: Long = 1_000L,
+    ): Track = Track(
+        uri = "$baseUri#cue%2F$index",
+        title = title,
+        artist = "Test Artist",
+        album = "Cue Album",
+        durationMs = durationMs,
+        albumId = "album-cue",
+        artworkUri = null,
+        dateAdded = 0L,
+        cueStartOffsetMs = offsetMs,
+    )
 
     private companion object {
         const val CONNECT_TIMEOUT_MS = 10_000L
