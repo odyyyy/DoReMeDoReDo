@@ -43,6 +43,7 @@ class MiniPlayerTest {
                     onOpenNowPlaying = { openNowPlayingCount++ },
                     onTogglePlayPause = { togglePlayPauseCount++ },
                     onNext = { nextCount++ },
+                    onPrevious = {},
                     progress = { progress },
                 )
             }
