@@ -71,7 +71,15 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
-        val mediaSourceFactory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(this))
+        // Progressive audio only, but still honour each item's clipping window
+        // (single-file CUE albums rely on it to play one track's interval per
+        // item). A bare ProgressiveMediaSource.Factory is used instead of
+        // DefaultMediaSourceFactory because the latter pulls in optional
+        // HLS/DASH/RTSP modules this app does not bundle and fails playback for
+        // plain audio items when one of those classes cannot be loaded.
+        val mediaSourceFactory = ClippingProgressiveMediaSourceFactory(
+            ProgressiveMediaSource.Factory(DefaultDataSource.Factory(this)),
+        )
 
         // Audio attributes define how the system treats this app's audio, so
         // they must describe music playback and let ExoPlayer manage audio
