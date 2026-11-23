@@ -71,13 +71,6 @@ class PlayerController @Inject constructor(
      */
     private var queueJob: Job? = null
 
-    /**
-     * Cue start offset (ms within the shared audio file) of the track currently
-     * loaded by the player. Zero for regular tracks. Used by [publish] and seeking
-     * to project ExoPlayer's whole-file position onto the current CUE track's interval.
-     */
-    private var currentCueOffsetMs: Long = 0
-
     /** Commands that arrived before the controller connected. */
     private val pendingCommands = mutableListOf<(MediaController) -> Unit>()
 
@@ -112,12 +105,11 @@ class PlayerController @Inject constructor(
             currentItem: MediaItem?,
             reason: Int,
         ) {
-            if (currentItem.isCueSplit) {
-                currentCueOffsetMs = currentItem.cueStartOffsetMs
-                controller?.seekTo(currentCueOffsetMs)
-            } else {
-                currentCueOffsetMs = 0L
-            }
+            // CUE split tracks are limited to their own interval by the media
+            // item's clipping window, so no manual seek is needed here: the
+            // player already enters the item at the clip start. Just refresh the
+            // projection with the item Media3 is transitioning to (the player's
+            // `currentMediaItem` can still lag behind).
             controller?.let { publish(it, QueueRefresh.CurrentIndex, currentItem) }
         }
 
@@ -224,7 +216,6 @@ class PlayerController @Inject constructor(
         if (tracks.size <= SYNCHRONOUS_QUEUE_BUILD_LIMIT) {
             applyQueue(
                 items = tracks.map { it.toMediaItem() },
-                startTrack = tracks[index],
                 index = index,
             )
             return
@@ -240,22 +231,20 @@ class PlayerController @Inject constructor(
                 }
             }
             if (!isActive) return@launch
-            applyQueue(items = items, startTrack = tracks[index], index = index)
+            applyQueue(items = items, index = index)
         }
     }
 
-    /** Hands a finished queue to the player, honouring the start track's CUE offset. */
+    /** Hands a finished queue to the player. */
     private fun applyQueue(
         items: List<MediaItem>,
-        startTrack: Track,
         index: Int,
     ) {
-        val isCue = startTrack.uri.contains("#cue/") || startTrack.cueStartOffsetMs > 0L
-        val startPosition = if (isCue) startTrack.cueStartOffsetMs else C.TIME_UNSET
-        currentCueOffsetMs = if (isCue) startTrack.cueStartOffsetMs else 0L
-
         withController { mediaController ->
-            mediaController.setMediaItems(items, index, startPosition)
+            // The default start position is correct for every item: a CUE split
+            // track's default position is its clip start (see Track.toMediaItem),
+            // and a regular track starts at zero.
+            mediaController.setMediaItems(items, index, C.TIME_UNSET)
             mediaController.prepare()
             mediaController.play()
         }
@@ -307,15 +296,9 @@ class PlayerController @Inject constructor(
         val playlistIndex = cachedQueue.playlistIndexAt(index)
         if (playlistIndex !in 0 until mediaController.mediaItemCount) return@withController
 
-        val item = mediaController.getMediaItemAt(playlistIndex)
-        if (item.isCueSplit) {
-            val offset = item.cueStartOffsetMs
-            currentCueOffsetMs = offset
-            mediaController.seekTo(playlistIndex, offset)
-        } else {
-            currentCueOffsetMs = 0L
-            mediaController.seekToDefaultPosition(playlistIndex)
-        }
+        // A CUE split item's default position is its clip start, so this starts
+        // the track at its own offset instead of the shared file's beginning.
+        mediaController.seekToDefaultPosition(playlistIndex)
         if (!mediaController.isPlaying) {
             if (mediaController.playbackState == Player.STATE_IDLE) {
                 mediaController.prepare()
@@ -336,13 +319,8 @@ class PlayerController @Inject constructor(
         if (mediaController.isPlaying) {
             mediaController.pause()
         } else {
-            val current = mediaController.currentMediaItem
             if (mediaController.playbackState == Player.STATE_ENDED) {
-                if (current.isCueSplit) {
-                    mediaController.seekTo(currentCueOffsetMs)
-                } else {
-                    mediaController.seekToDefaultPosition()
-                }
+                mediaController.seekToDefaultPosition()
             }
             if (mediaController.playbackState == Player.STATE_IDLE) {
                 mediaController.prepare()
@@ -352,37 +330,13 @@ class PlayerController @Inject constructor(
     }
 
     fun seekTo(positionMs: Long) = withController { mediaController ->
-        val current = mediaController.currentMediaItem
-        val absolutePosition = if (current.isCueSplit) {
-            currentCueOffsetMs + positionMs.coerceAtLeast(0L)
-        } else {
-            positionMs.coerceAtLeast(0L)
-        }
-        mediaController.seekTo(absolutePosition)
+        mediaController.seekTo(positionMs.coerceAtLeast(0L))
     }
 
     fun seekToNext() = withController { mediaController ->
-        val current = mediaController.currentMediaItem
-        if (current.isCueSplit) {
-            if (mediaController.hasNextMediaItem()) {
-                val nextIndex = mediaController.nextMediaItemIndex
-                if (nextIndex != C.INDEX_UNSET) {
-                    val nextItem = mediaController.getMediaItemAt(nextIndex)
-                    val nextOffset = nextItem.cueStartOffsetMs
-                    currentCueOffsetMs = nextOffset
-                    mediaController.seekTo(nextIndex, nextOffset)
-                } else {
-                    mediaController.seekToNext()
-                }
-            } else if (mediaController.repeatMode == Player.REPEAT_MODE_ALL) {
-                val firstItem = mediaController.getMediaItemAt(0)
-                val firstOffset = firstItem.cueStartOffsetMs
-                currentCueOffsetMs = firstOffset
-                mediaController.seekTo(0, firstOffset)
-            }
-        } else {
-            mediaController.seekToNext()
-        }
+        // Next walks the playlist; each CUE split item enters at its clip start
+        // and the player wraps to the first item itself when repeat-all is on.
+        mediaController.seekToNext()
         reloadIfFailed(mediaController)
     }
 
@@ -393,22 +347,13 @@ class PlayerController @Inject constructor(
     fun seekToPrevious() = withController { mediaController ->
         val current = mediaController.currentMediaItem
         if (current.isCueSplit) {
-            val rawPositionMs = mediaController.currentPosition.validOrZero()
-            val currentTrackPositionMs = (rawPositionMs - currentCueOffsetMs).coerceAtLeast(0L)
-            if (currentTrackPositionMs > 3_000L) {
-                mediaController.seekTo(currentCueOffsetMs)
-            } else if (mediaController.hasPreviousMediaItem()) {
-                val prevIndex = mediaController.previousMediaItemIndex
-                if (prevIndex != C.INDEX_UNSET) {
-                    val prevItem = mediaController.getMediaItemAt(prevIndex)
-                    val prevOffset = prevItem.cueStartOffsetMs
-                    currentCueOffsetMs = prevOffset
-                    mediaController.seekTo(prevIndex, prevOffset)
-                } else {
-                    mediaController.seekTo(currentCueOffsetMs)
-                }
-            } else {
-                mediaController.seekTo(currentCueOffsetMs)
+            // Positions are relative to the item's clip window, so "greater than
+            // 3 seconds" is already the position inside the CUE track.
+            val currentTrackPositionMs = mediaController.currentPosition.validOrZero()
+            when {
+                currentTrackPositionMs > 3_000L -> mediaController.seekTo(0L)
+                mediaController.hasPreviousMediaItem() -> mediaController.seekToPrevious()
+                else -> mediaController.seekTo(0L)
             }
         } else {
             mediaController.seekToPrevious()
@@ -517,41 +462,20 @@ class PlayerController @Inject constructor(
     ) {
         val mediaItem = item ?: player.currentMediaItem
         val trackDurationMs = mediaItem?.mediaMetadata?.durationMs ?: 0L
+
+        // A CUE split item is clipped to its own interval, so the player's window
+        // duration is already this track's duration (not the whole file). Before
+        // the clip is prepared the window duration may be unset, so fall back to
+        // the indexed track duration.
         val fileDurationMs = player.duration.validOrZero()
+        val durationMs = fileDurationMs.takeIf { it > 0L } ?: trackDurationMs
 
-        val isCue = mediaItem.isCueSplit
-        val durationMs = if (isCue && trackDurationMs > 0L) {
-            trackDurationMs
-        } else if (fileDurationMs > 0L) {
-            fileDurationMs
-        } else {
-            trackDurationMs
-        }
-
+        // Position is relative to the item's window, so it needs no CUE offset.
         val rawPositionMs = player.currentPosition.validOrZero()
-        val positionMs = if (isCue) {
-            (rawPositionMs - currentCueOffsetMs).coerceIn(0L, durationMs)
+        val positionMs = if (durationMs > 0L) {
+            rawPositionMs.coerceIn(0L, durationMs)
         } else {
             rawPositionMs
-        }
-
-        // Automatic transition when a CUE track finishes playing:
-        if (isCue && player.isPlaying && trackDurationMs > 0L) {
-            val trackEndMs = currentCueOffsetMs + trackDurationMs
-            if (rawPositionMs >= trackEndMs - 150L) {
-                if (player.hasNextMediaItem()) {
-                    player.seekToNext()
-                } else {
-                    when (player.repeatMode) {
-                        Player.REPEAT_MODE_ONE -> player.seekTo(currentCueOffsetMs)
-                        Player.REPEAT_MODE_ALL -> player.seekTo(0, C.TIME_UNSET)
-                        else -> {
-                            player.pause()
-                            player.seekTo(trackEndMs)
-                        }
-                    }
-                }
-            }
         }
 
         if (lastError != null && player.isPlaying) {
@@ -698,11 +622,8 @@ class PlayerController @Inject constructor(
             if (this == null) return false
             val extras = mediaMetadata.extras
             val hasCueExtra = extras?.containsKey(EXTRA_CUE_START_OFFSET_MS) == true
-            return mediaId.contains("#cue/") || hasCueExtra
+            return mediaId.isCueSplitUri() || hasCueExtra
         }
-
-    private val MediaItem?.cueStartOffsetMs: Long
-        get() = this?.mediaMetadata?.extras?.getLong(EXTRA_CUE_START_OFFSET_MS, 0L) ?: 0L
 
     private fun Long.validOrZero(): Long =
         if (this == C.TIME_UNSET || this < 0L) 0L else this

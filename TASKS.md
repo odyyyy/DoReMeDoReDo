@@ -1877,3 +1877,161 @@ detail, queue), and row-model rebuilds during search.
 - `SettingsScreen` still observes the full track list just to show the count;
   a dedicated count flow would avoid mapping the library there.
 
+
+---
+
+## Task 32 — Fix CUE album first track playing the whole shared file
+
+**Status:** DONE  
+**Priority:** High  
+**Depends on:** Task 25
+
+### Goal
+
+Playing a single-file CUE album started the first track as the whole shared
+audio file instead of only that track's interval. The manual seek + ticker
+auto-advance hack only bounded tracks after a transition, so the first item
+(which starts at offset 0) played through the entire file.
+
+### Work
+
+- [x] `TrackMediaItem.toMediaItem()` now gives every CUE split track a
+  `MediaItem.ClippingConfiguration` window `[cueStartOffsetMs, cueStartOffsetMs + durationMs)`.
+- [x] `PlaybackService` uses `DefaultMediaSourceFactory` (which honours the
+  clipping configuration by wrapping in `ClippingMediaSource`) instead of a bare
+  `ProgressiveMediaSource.Factory` that ignores it.
+- [x] `PlayerController` no longer projects positions through a CUE offset or
+  auto-advances from the position ticker: the player's clipped window already
+  starts each split at its own offset and ends it at its own duration, for the
+  first split exactly like the rest.
+- [x] `setQueue`, `seekToQueueItem`, `togglePlayPause`, `seekTo`,
+  `seekToNext`, `seekToPrevious` use default/relative positions now that the
+  clip defines the track interval.
+- [x] Extended `TrackMediaItemTest` with clipping assertions for a mid-album and
+  the first split track.
+- [x] Fixed a stale `MiniPlayerTest` call site missing the `onPrevious` argument
+  so the instrumented test target compiles again.
+
+### Acceptance criteria
+
+- The first track of a single-file CUE album plays only its own interval, then
+  advances, exactly like the other split tracks.
+- Seeking, previous-restart, next, queue selection, background playback and the
+  Now Playing seek bar use each split track's own duration.
+- Regular (non-CUE) tracks are unaffected.
+- `./gradlew testDebugUnitTest assembleDebug` succeed.
+
+### Validation performed
+
+- `./gradlew :app:compileDebugKotlin` -> BUILD SUCCESSFUL.
+- `./gradlew :app:testDebugUnitTest :app:assembleDebug` -> BUILD SUCCESSFUL.
+- `./gradlew :app:compileDebugAndroidTestKotlin` -> BUILD SUCCESSFUL.
+- No device run was performed.
+
+---
+
+## Task 33 — Recognise URL-encoded `#cue%2F<n>` fragments (first CUE track fix)
+
+**Status:** DONE  
+**Priority:** High  
+**Depends on:** Task 32
+
+### Goal
+
+The Task 32 clipping change was necessary but not sufficient. The first track of
+a single-file CUE album still played the whole shared file.
+
+### Root cause
+
+`Track.uri` stores the split marker produced by `Uri.buildUpon().fragment("cue/<n>")`
+followed by `toString()`, which percent-encodes the `/`. The database therefore
+contains `#cue%2F<n>` (verified against a real device library: 36 split rows, all
+`#cue%2F`). Every cue check tested the literal `"#cue/"` and never matched. The
+first split of an album has `cueStartOffsetMs == 0`, so an offset check could not
+identify it either, and it received no clipping window — so it played the whole
+file. Later splits survived only because their non-zero offset happened to satisfy
+the other half of the condition.
+
+### Work
+
+- [x] Added `String.isCueSplitUri()` in `TrackMediaItem.kt` that recognises both
+  `#cue/` and `#cue%2F` (case-insensitive), with a comment explaining the encoding.
+- [x] `TrackMediaItem.toMediaItem()` uses it to decide whether to attach the clip.
+- [x] `PlayerController.isCueSplit` (media ID check) uses it too, so the
+  previous-button rule and any other split handling work for the first split.
+- [x] Rewrote `TrackMediaItemTest` cue cases to use the real encoded URI form and
+  added a direct assertion for both fragment encodings.
+- [x] Added the instrumented
+  `PlayerControllerInstrumentedTest#cueAlbum_boundsTheFirstSplitAndAdvancesThroughTheSharedFile`,
+  which plays a real 3 s file split into three 1 s CUE tracks.
+
+### Acceptance criteria
+
+- The first split of a single-file CUE album reports its own duration (not the
+  whole file) and auto-advances to the next split.
+- Later splits keep working.
+
+### Validation performed
+
+- `./gradlew testDebugUnitTest assembleDebug compileDebugAndroidTestKotlin` -> BUILD SUCCESSFUL.
+- Device run on emulator (API 37): the new instrumented test passed
+  (`1 test, 0 failures`); logcat shows `mediaId=...#cue%2F1` with
+  `durationMs=1000` and a transition to `Split 2`.
+
+---
+
+## Task 34 — Fix playback not starting (DefaultMediaSourceFactory loaded optional modules)
+
+**Status:** DONE  
+**Priority:** High  
+**Depends on:** Task 33
+
+### Goal
+
+Tapping a track did not start playback: the mini player appeared briefly and then
+vanished. Reproduced on the real device and read back the failure from logcat.
+
+### Root cause
+
+Task 32 switched `PlaybackService` to `DefaultMediaSourceFactory` so it would
+honour the CUE clipping configuration. That factory is content-type aware and
+reflectively loads optional media-source modules this app does not bundle. For a
+library `content://` item it resolved a type that needs the HLS module and threw:
+
+```
+ExecutionException: java.lang.IllegalStateException:
+  java.lang.ClassNotFoundException: androidx.media3.exoplayer.hls.HlsMediaSource$Factory
+  at ...DefaultMediaSourceFactory$DelegateFactoryLoader.loadSupplier
+  at ...DefaultMediaSourceFactory.createMediaSource
+```
+
+The play request failed on the session, so nothing played and the controller state
+collapsed right after the item appeared. The emulator tests had not caught it
+because their URIs did not resolve to an HLS type there.
+
+### Work
+
+- [x] Added `ClippingProgressiveMediaSourceFactory`, a progressive-only
+  `MediaSource.Factory` that keeps the CUE clipping window by wrapping clipped
+  items in `ClippingMediaSource`, but never loads HLS/DASH/RTSP.
+- [x] `PlaybackService` uses `ClippingProgressiveMediaSourceFactory(ProgressiveMediaSource.Factory(DefaultDataSource.Factory(this)))`
+  instead of `DefaultMediaSourceFactory`.
+- [x] Added instrumented tests `contentUriTrack_startsPlayback` and
+  `contentUriCueAlbum_boundsAndAdvancesTheFirstSplit` that play through real
+  MediaStore `content://` URIs.
+
+### Acceptance criteria
+
+- Tapping a library track starts playback over the service (no
+  `ClassNotFoundException`).
+- CUE first-split clipping still works over `content://`.
+- Regular tracks are unaffected.
+
+### Validation performed
+
+- `./gradlew testDebugUnitTest assembleDebug` -> BUILD SUCCESSFUL.
+- Emulator device run: `PlayerControllerInstrumentedTest` + `TrackMediaItemTest`
+  -> 15 tests, 0 failures (includes content-URI regular and CUE cases).
+- Real device run: tapped a library FLAC track; logcat shows `AudioTrack: start`
+  and audio focus granted (no HLS crash), and `dumpsys media_session` shows the
+  item loaded with position advancing.
