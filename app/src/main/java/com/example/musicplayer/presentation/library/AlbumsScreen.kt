@@ -21,6 +21,7 @@ import com.example.musicplayer.domain.model.TrackSort
 import com.example.musicplayer.presentation.components.AlbumCard
 import com.example.musicplayer.presentation.components.LoadingStatus
 import com.example.musicplayer.presentation.components.MessageStatus
+import com.example.musicplayer.presentation.components.rememberAlbumCardStyle
 
 /**
  * Albums tab: the indexed albums as an adaptive artwork grid.
@@ -56,6 +57,12 @@ fun AlbumsScreen(
         onClearFolder = onClearFolder,
         onRescan = onRescan,
     ) { ready ->
+        // Building the subtitle allocates; keep it keyed on the two inputs that
+        // can change it instead of re-running it for every recomposition.
+        val subtitle = remember(albumsState, ready.isScanning) {
+            albumsSubtitle(albumsState, ready.isScanning)
+        }
+
         Column(
             modifier = modifier
                 .fillMaxSize()
@@ -65,7 +72,7 @@ fun AlbumsScreen(
 
             LibraryTopBar(
                 title = "Albums",
-                subtitle = albumsSubtitle(albumsState, ready.isScanning),
+                subtitle = subtitle,
                 queueSize = { queueSize.value },
                 onOpenQueue = onOpenQueue,
             )
@@ -135,24 +142,33 @@ private fun AlbumsBody(
                 modifier = modifier,
             )
 
-            else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 148.dp),
-                modifier = modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(
-                    items = albumsState.albums,
-                    key = { it.id },
-                    // One card layout for the whole grid: lets the lazy grid reuse
-                    // the same composed nodes while scrolling.
-                    contentType = { "album" },
-                ) { album ->
-                    val onClick = remember(album, onAlbumSelected) { { onAlbumSelected(album) } }
-                    AlbumCard(
-                        album = album,
-                        onClick = onClick,
-                    )
+            else -> {
+                // Resolved once for the whole grid: every cell would otherwise
+                // read the colour scheme and typography on its own.
+                val cardStyle = rememberAlbumCardStyle()
+
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 148.dp),
+                    modifier = modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(
+                        items = albumsState.albums,
+                        key = { it.id },
+                        // One card layout for the whole grid: lets the lazy grid
+                        // reuse the same composed nodes while scrolling.
+                        contentType = { "album" },
+                    ) { album ->
+                        val onClick = remember(album, onAlbumSelected) {
+                            { onAlbumSelected(album) }
+                        }
+                        AlbumCard(
+                            album = album,
+                            style = cardStyle,
+                            onClick = onClick,
+                        )
+                    }
                 }
             }
         }

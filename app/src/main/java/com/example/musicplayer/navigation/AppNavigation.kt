@@ -1,6 +1,6 @@
 package com.example.musicplayer.navigation
 
-import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -26,13 +26,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.navigation.NavBackStackEntry
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.NavHostController
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -60,6 +64,24 @@ import com.example.musicplayer.presentation.settings.SettingsScreen
  * [shouldShowMiniPlayer]) and the Scaffold reserves their height as content
  * padding, so screen content is never covered.
  *
+ * ## Retained tabs
+ *
+ * The tab screens are deliberately **not** `NavHost` destinations. A `NavHost`
+ * disposes the destination it leaves, so every tab switch used to re-compose the
+ * incoming screen from scratch — the Tracks list alone took ~200–250 ms of
+ * UI-thread time in a debug build (Tasks 28–29). Instead the three tabs live in
+ * [RetainedTabs], a small custom layout that composes each tab the first time it
+ * is visited and keeps it composed afterwards. Switching tabs then only moves
+ * which already-composed child is placed, so scroll position, lazy-list slots
+ * and search-field state survive without being rebuilt.
+ *
+ * The `NavHost` still owns the detail screens (`album_detail`, `now_playing`,
+ * `queue`) and a transparent [Routes.HOME] start destination that represents
+ * "the retained tab host is on screen". It is drawn above the tab host so an
+ * opaque detail screen covers the tabs; during a push transition the tabs stay
+ * placed until the detail screen has fully arrived, then they are unplaced so
+ * they no longer overdraw the window.
+ *
  * Two ViewModels live at this level and are shared by every destination:
  * - [LibraryViewModel], so switching tabs never re-triggers a folder check or a
  *   scan,
@@ -75,26 +97,83 @@ fun AppNavigation(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+    // Includes entries that are still transitioning. The home entry stays in
+    // this list for the whole push slide, which is how the tab host knows to
+    // keep drawing underneath the arriving detail screen.
+    val visibleEntries by navController.visibleEntries.collectAsStateWithLifecycle()
 
-    // Navigation callbacks are hoisted: the NavHost re-composes on every
+    // Saved across process death / configuration changes: the selected tab and
+    // the set of tabs that have ever been composed. The bitmask lets a restored
+    // session re-create the tab compositions (and their saved scroll positions)
+    // without eagerly composing the tabs the user never opened.
+    var selectedTabOrdinal by rememberSaveable { mutableIntStateOf(TopLevelDestination.TRACKS.ordinal) }
+    var visitedTabMask by rememberSaveable {
+        mutableIntStateOf(1 shl TopLevelDestination.TRACKS.ordinal)
+    }
+
+    val selectedTab = TopLevelDestination.entries[
+        selectedTabOrdinal.coerceIn(0, TopLevelDestination.entries.lastIndex)
+    ]
+
+    val focusManager = LocalFocusManager.current
+
+    // Navigation callbacks are hoisted: AppNavigation re-composes on every
     // back-stack change, and a fresh lambda on each pass would invalidate the
     // whole destination screen, list content included.
-    val onOpenQueue = remember(navController) {
-        { navController.navigate(Routes.QUEUE) }
+    //
+    // A tab switch also clears focus. The retained tabs keep their search fields
+    // composed while hidden; without this, a hidden field could keep the IME,
+    // cursor blink and text-field internals running after the visible tab
+    // changed.
+    val onNavigateTab = remember(focusManager) {
+        { destination: TopLevelDestination ->
+            focusManager.clearFocus()
+            selectedTabOrdinal = destination.ordinal
+            visitedTabMask = visitedTabMask or (1 shl destination.ordinal)
+        }
     }
-    val onOpenNowPlaying = remember(navController) {
+    val onOpenQueue: () -> Unit = remember(navController, focusManager) {
         {
+            focusManager.clearFocus()
+            navController.navigate(Routes.QUEUE)
+        }
+    }
+    val onOpenNowPlaying: () -> Unit = remember(navController, focusManager) {
+        {
+            focusManager.clearFocus()
             navController.navigate(Routes.NOW_PLAYING) {
                 // Repeated taps on the panel must not stack screens.
                 launchSingleTop = true
             }
         }
     }
-    val onNavigateTab = remember(navController) {
-        { destination: TopLevelDestination -> navController.navigateToTab(destination) }
+    val onAlbumSelected: (String) -> Unit = remember(navController, focusManager) {
+        { albumId: String ->
+            focusManager.clearFocus()
+            navController.navigate(Routes.albumDetail(albumId))
+        }
     }
-    val onAlbumSelected = remember(navController) {
-        { albumId: String -> navController.navigate(Routes.albumDetail(albumId)) }
+
+    // The tab host is the home screen, and it must also stay visible while the
+    // home entry is still part of a push transition. A null route is the first
+    // frame before the NavHost has resolved its back stack; showing the tabs
+    // there avoids a blank frame, but the chrome stays hidden until the route is
+    // known so a restored detail screen does not flash the bar.
+    val onHome = currentRoute == Routes.HOME
+    val showTabHost = currentRoute == null ||
+        onHome ||
+        visibleEntries.any { it.destination.route == Routes.HOME }
+
+    // While the tabs are showing, the chrome describes the selected tab rather
+    // than the empty home route. On a detail screen it describes that detail, so
+    // the bar and Mini Player follow the same rules as before.
+    val chromeRoute = if (onHome) selectedTab.route else currentRoute
+
+    // Back from Albums/Settings returns to Tracks first; only Tracks exits the
+    // app. A pushed detail screen keeps its own back handling in the NavHost.
+    BackHandler(enabled = currentRoute == Routes.HOME && selectedTab != TopLevelDestination.TRACKS) {
+        focusManager.clearFocus()
+        selectedTabOrdinal = TopLevelDestination.TRACKS.ordinal
     }
 
     Scaffold(
@@ -118,7 +197,7 @@ fun AppNavigation(
                     )
                     .graphicsLayer(),
             ) {
-                if (shouldShowMiniPlayer(currentRoute)) {
+                if (shouldShowMiniPlayer(chromeRoute)) {
                     MiniPlayerHost(
                         viewModel = playerViewModel,
                         onOpenNowPlaying = onOpenNowPlaying,
@@ -126,98 +205,157 @@ fun AppNavigation(
                 }
 
                 AnimatedVisibility(
-                    visible = shouldShowBottomBar(currentRoute),
+                    visible = shouldShowBottomBar(chromeRoute),
                     enter = fadeIn(animationSpec = tween(NAVIGATION_ANIMATION_MS)),
                     exit = fadeOut(animationSpec = tween(NAVIGATION_ANIMATION_MS)),
                 ) {
                     AppBottomBar(
-                        currentRoute = currentRoute,
+                        currentRoute = selectedTab.route,
                         onNavigate = onNavigateTab,
                     )
                 }
             }
         },
     ) { innerPadding ->
-        NavHost(
-            navController = navController,
-            startDestination = Routes.TRACKS,
-            // No graphicsLayer() here: a permanent layer for the whole host
-            // would keep a full-screen RenderNode alive and re-record it on
-            // every frame, while the transition animations already provide the
-            // layers they need.
-            modifier = Modifier.padding(innerPadding),
-            // Tab switches swap instantly. Cross-fading (or sliding) between tabs
-            // means every transition frame draws both screens, and the previous
-            // tab would be visible behind the incoming one. Detail screens keep
-            // the push slide; Back stays instant.
-            enterTransition = {
-                if (isTabChange()) EnterTransition.None else pushEnter()
-            },
-            exitTransition = {
-                if (isTabChange()) ExitTransition.None else pushExit()
-            },
-            popEnterTransition = { EnterTransition.None },
-            popExitTransition = { ExitTransition.None },
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
         ) {
-            composable(Routes.TRACKS) {
-                DestinationSurface {
-                    TracksScreen(
-                        viewModel = libraryViewModel,
-                        onOpenQueue = onOpenQueue,
-                    )
-                }
-            }
+            // Drawn first, i.e. below the NavHost. The detail destinations paint
+            // an opaque background (see DestinationSurface) and therefore cover
+            // the retained tabs without either side paying for an extra
+            // full-screen surface while the home screen is shown.
+            RetainedTabs(
+                selected = selectedTab,
+                visitedMask = visitedTabMask,
+                visible = showTabHost,
+                libraryViewModel = libraryViewModel,
+                onOpenQueue = onOpenQueue,
+                onAlbumSelected = onAlbumSelected,
+            )
 
-            composable(Routes.ALBUMS) {
-                DestinationSurface {
-                    AlbumsScreen(
-                        viewModel = libraryViewModel,
-                        onAlbumSelected = onAlbumSelected,
-                        onOpenQueue = onOpenQueue,
-                    )
-                }
-            }
-
-            composable(Routes.SETTINGS) {
-                DestinationSurface {
-                    SettingsScreen(
-                        viewModel = libraryViewModel,
-                    )
-                }
-            }
-
-            composable(
-                route = Routes.ALBUM_DETAIL,
-                arguments = listOf(
-                    navArgument("albumId") { type = NavType.StringType },
-                ),
+            NavHost(
+                navController = navController,
+                startDestination = Routes.HOME,
+                modifier = Modifier.fillMaxSize(),
+                // Detail screens keep the push slide. The home destination is
+                // empty, so its slide is invisible; the tab host stays put and
+                // is covered by the arriving detail surface.
+                enterTransition = { pushEnter() },
+                exitTransition = { pushExit() },
+                popEnterTransition = { EnterTransition.None },
+                popExitTransition = { ExitTransition.None },
             ) {
-                DestinationSurface {
-                    AlbumScreen(
-                        onBackClicked = { navController.popBackStack() },
-                    )
+                composable(Routes.HOME) {
+                    // Transparent: the retained tab host below draws the real
+                    // content. This destination exists so the NavHost has a
+                    // stable start graph and so back/pop semantics are unchanged.
+                    Box(modifier = Modifier.fillMaxSize())
+                }
+
+                composable(
+                    route = Routes.ALBUM_DETAIL,
+                    arguments = listOf(
+                        navArgument("albumId") { type = NavType.StringType },
+                    ),
+                ) {
+                    DestinationSurface {
+                        AlbumScreen(
+                            onBackClicked = { navController.popBackStack() },
+                        )
+                    }
+                }
+
+                composable(Routes.NOW_PLAYING) {
+                    DestinationSurface {
+                        NowPlayingScreen(
+                            viewModel = playerViewModel,
+                            onBackClicked = { navController.popBackStack() },
+                            onOpenQueue = onOpenQueue,
+                            onOpenAlbum = onAlbumSelected,
+                        )
+                    }
+                }
+
+                composable(Routes.QUEUE) {
+                    DestinationSurface {
+                        QueueScreen(
+                            onBackClicked = { navController.popBackStack() },
+                        )
+                    }
                 }
             }
+        }
+    }
+}
 
-            composable(Routes.NOW_PLAYING) {
-                DestinationSurface {
-                    NowPlayingScreen(
-                        viewModel = playerViewModel,
-                        onBackClicked = { navController.popBackStack() },
-                        onOpenQueue = { navController.navigate(Routes.QUEUE) },
-                        onOpenAlbum = { albumKey ->
-                            navController.navigate(Routes.albumDetail(albumKey))
-                        },
-                    )
+/**
+ * Hosts the three bottom-navigation tabs and keeps each visited tab composed.
+ *
+ * [Layout] is used instead of a `Box` because a Box would place (and therefore
+ * draw and hit-test) every child. Here all visited children are measured, but
+ * only the selected tab is placed, and only while the host itself is visible.
+ * Unplaced children still keep their composition, lazy-list state and scroll
+ * position; they simply cost nothing to draw and cannot receive touches.
+ *
+ * The tab order is the [TopLevelDestination.entries] order, filtered by
+ * [visitedMask], and the same filtered list drives both the content and the
+ * measure pass so child order always matches.
+ */
+@Composable
+private fun RetainedTabs(
+    selected: TopLevelDestination,
+    visitedMask: Int,
+    visible: Boolean,
+    libraryViewModel: LibraryViewModel,
+    onOpenQueue: () -> Unit,
+    onAlbumSelected: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // The selected tab is always part of the host even if the restored mask is
+    // stale (for example state saved before the mask existed).
+    val effectiveMask = visitedMask or (1 shl selected.ordinal)
+    val tabOrder = remember(effectiveMask) {
+        TopLevelDestination.entries.filter { effectiveMask and (1 shl it.ordinal) != 0 }
+    }
+
+    Layout(
+        modifier = modifier.fillMaxSize(),
+        content = {
+            tabOrder.forEach { destination ->
+                key(destination) {
+                    when (destination) {
+                        TopLevelDestination.TRACKS -> TracksScreen(
+                            viewModel = libraryViewModel,
+                            onOpenQueue = onOpenQueue,
+                        )
+
+                        TopLevelDestination.ALBUMS -> AlbumsScreen(
+                            viewModel = libraryViewModel,
+                            onAlbumSelected = onAlbumSelected,
+                            onOpenQueue = onOpenQueue,
+                        )
+
+                        TopLevelDestination.SETTINGS -> SettingsScreen(
+                            viewModel = libraryViewModel,
+                        )
+                    }
                 }
             }
+        },
+    ) { measurables, constraints ->
+        // Measuring every visited tab keeps their layout valid while hidden;
+        // only the selected one pays the extra cost of being drawn. The work is
+        // bounded by the number of tabs (three) and happens on tab switches,
+        // not on scroll frames.
+        val placeables = measurables.map { it.measure(constraints) }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            if (!visible) return@layout
 
-            composable(Routes.QUEUE) {
-                DestinationSurface {
-                    QueueScreen(
-                        onBackClicked = { navController.popBackStack() },
-                    )
-                }
+            val selectedIndex = tabOrder.indexOf(selected)
+            if (selectedIndex in placeables.indices) {
+                placeables[selectedIndex].place(0, 0)
             }
         }
     }
@@ -229,13 +367,13 @@ fun AppNavigation(
  * Navigation keeps the outgoing destination composed underneath the incoming
  * one for at least the arrival frame of every transition, and for the whole push
  * slide. The screens deliberately do not paint a background of their own (the
- * shared `Scaffold` used to do it), so without this layer the previous
- * destination is visible through row gaps, list padding and empty areas while
- * the new one arrives. That reads as two screens stacked on top of each other;
- * painting the window background here makes every destination solid.
+ * shared `Scaffold` does it for the tab host), so without this layer the retained
+ * tabs would be visible through row gaps, list padding and empty areas while a
+ * detail screen arrives. Painting the window background here makes every detail
+ * destination solid.
  *
- * It is one full-screen fill per destination, which is the minimum needed to
- * make overlapping screens opaque.
+ * It is one full-screen fill per detail destination, which is the minimum needed
+ * to make overlapping screens opaque.
  */
 @Composable
 private fun DestinationSurface(content: @Composable () -> Unit) {
@@ -247,30 +385,6 @@ private fun DestinationSurface(content: @Composable () -> Unit) {
         content()
     }
 }
-
-/**
- * Switches between the bottom-navigation tabs.
- *
- * Tab state is saved and restored, so returning to a tab keeps its scroll
- * position, and the back stack never grows while hopping between tabs.
- */
-private fun NavHostController.navigateToTab(destination: TopLevelDestination) {
-    navigate(destination.route) {
-        popUpTo(graph.findStartDestination().id) { saveState = true }
-        launchSingleTop = true
-        restoreState = true
-    }
-}
-
-/**
- * True when the pending transition moves between bottom-navigation tabs.
- *
- * A null initial route is treated as a tab switch too: it only happens while the
- * host is settling (for example after state restoration), and sliding from an
- * unknown screen between two tabs is always the wrong motion.
- */
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.isTabChange(): Boolean =
-    isTabSwitch(initialState.destination.route, targetState.destination.route)
 
 /** Entrance of a detail screen: a short slide in from the right. */
 private fun pushEnter(): EnterTransition = slideInHorizontally(
@@ -285,15 +399,6 @@ private fun pushExit(): ExitTransition = slideOutHorizontally(
 ) { fullWidth -> -fullWidth / PUSH_SLIDE_FRACTION } + fadeOut(
     animationSpec = tween(NAVIGATION_ANIMATION_MS),
 )
-
-/**
- * True when both destinations are bottom-navigation tabs, i.e. the navigation
- * is a lateral tab switch rather than opening a detail screen.
- */
-private fun isTabSwitch(initialRoute: String?, targetRoute: String?): Boolean {
-    if (targetRoute !in TopLevelRoutes) return false
-    return initialRoute == null || initialRoute in TopLevelRoutes
-}
 
 /** Duration of the horizontal screen slide used for push navigation. */
 private const val NAVIGATION_ANIMATION_MS = 220
