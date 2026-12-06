@@ -48,8 +48,9 @@ fun LibraryGate(
     onRescan: () -> Unit,
     content: @Composable (LibraryUiState.Ready) -> Unit,
 ) {
-    val selectFolder = rememberFolderPicker(onFolderSelected)
-
+    // The folder picker launcher is only registered in the branches that can
+    // actually open it. Before, every tab composed this gate and registered its
+    // own launcher even while the library was ready and healthy.
     when (state) {
         LibraryUiState.Loading -> LoadingStatus(
             message = "Preparing your library…",
@@ -57,13 +58,13 @@ fun LibraryGate(
         )
 
         LibraryUiState.NoFolderSelected -> FolderSelectionContent(
-            onSelectFolderClicked = selectFolder,
+            onSelectFolderClicked = rememberFolderPicker(onFolderSelected),
         )
 
         is LibraryUiState.FolderAccessRevoked -> FolderSelectionContent(
             isAccessRevoked = true,
             folderDisplayName = state.displayName,
-            onSelectFolderClicked = selectFolder,
+            onSelectFolderClicked = rememberFolderPicker(onFolderSelected),
             onClearFolderClicked = onClearFolder,
         )
 
@@ -74,7 +75,7 @@ fun LibraryGate(
                     folderName = state.folder.displayName,
                     errorMessage = failure.message,
                     onRetryClicked = onRescan,
-                    onChangeFolderClicked = selectFolder,
+                    onChangeFolderClicked = rememberFolderPicker(onFolderSelected),
                 )
             } else {
                 // Artwork references are content addressed, so a rescan can

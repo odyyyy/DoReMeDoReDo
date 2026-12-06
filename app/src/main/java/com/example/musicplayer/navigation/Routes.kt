@@ -6,6 +6,15 @@ import android.net.Uri
  * Central definition of navigation destinations.
  */
 object Routes {
+    /**
+     * Host route for the retained bottom-navigation content.
+     *
+     * The tab screens are composed once by a retained host outside the `NavHost`
+     * and this route only marks "the tab host is on screen". Detail screens are
+     * pushed on top of it.
+     */
+    const val HOME = "home"
+
     /** Bottom-navigation tab: the library's track list. */
     const val TRACKS = "tracks"
 

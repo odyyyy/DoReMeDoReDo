@@ -44,8 +44,12 @@ fun ArtworkImage(
     // Passed explicitly by lazy list rows so they do not read the colour scheme
     // per item; every other caller can keep the themed default.
     backgroundColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    // Pre-resolved placeholder style and initial. Lazy list rows pass these so a
+    // missing cover costs no theme reads or title parsing per item.
+    tileStyle: ArtworkTileStyle? = null,
+    artworkInitial: String? = null,
 ) {
-    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val shape = tileStyle?.shape ?: remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val artworkRevision = LocalArtworkRevision.current
 
     // A corrupt or missing artwork file must fall back to the neutral tile
@@ -60,6 +64,8 @@ fun ArtworkImage(
             modifier = modifier,
             cornerRadius = cornerRadius,
             textStyle = textStyle,
+            style = tileStyle,
+            initial = artworkInitial,
         )
     } else {
         // Deliberately no placeholder composable behind the image: list rows

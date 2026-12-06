@@ -26,8 +26,10 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,9 +38,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,19 +52,79 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicplayer.player.PlaybackQueue
 import com.example.musicplayer.player.PlaybackTrack
 import com.example.musicplayer.presentation.components.ArtworkImage
+import com.example.musicplayer.presentation.components.ArtworkTileStyle
 import com.example.musicplayer.presentation.components.MessageStatus
 import com.example.musicplayer.presentation.components.PlayingEqualizer
 import com.example.musicplayer.presentation.components.extractAudioFormat
 import com.example.musicplayer.presentation.components.formatDuration
-import androidx.compose.material3.Surface
+import com.example.musicplayer.presentation.components.rememberArtworkTileStyle
 
 /** Fixed row and spacing geometry so drag reordering can convert pixels to rows. */
 private val QueueRowHeight = 68.dp
 private val QueueRowSpacing = 6.dp
+private val QueueArtworkCornerRadius = 6.dp
 
 /** Constant shapes, shared by every row instead of allocated per recomposition. */
 private val QueueRowShape = RoundedCornerShape(12.dp)
 private val FormatBadgeShape = RoundedCornerShape(4.dp)
+
+/**
+ * Colours and text styles one queue row needs, resolved once per list instead of
+ * once per row.
+ *
+ * The queue can be long and is dragged/scrolled frequently; hoisting the theme
+ * reads, the three row background variants and the artwork placeholder keeps the
+ * per-row composition down to its content.
+ */
+@Immutable
+private class QueueRowStyle(
+    val containerColor: Color,
+    val currentContainerColor: Color,
+    val draggingContainerColor: Color,
+    val titleColor: Color,
+    val currentTitleColor: Color,
+    val subtitleColor: Color,
+    val durationColor: Color,
+    val accentColor: Color,
+    val dragHandleColor: Color,
+    val badgeBackground: Color,
+    val titleStyle: TextStyle,
+    val subtitleStyle: TextStyle,
+    val badgeStyle: TextStyle,
+    val durationStyle: TextStyle,
+    val artworkTextStyle: TextStyle,
+    val artworkBackground: Color,
+    val artworkTileStyle: ArtworkTileStyle,
+)
+
+/** Resolves the theme-dependent values of a queue row once per composition. */
+@Composable
+private fun rememberQueueRowStyle(): QueueRowStyle {
+    val colors = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val artworkTileStyle = rememberArtworkTileStyle(QueueArtworkCornerRadius)
+    return remember(colors, typography, artworkTileStyle) {
+        QueueRowStyle(
+            containerColor = colors.surfaceContainer,
+            currentContainerColor = colors.primary.copy(alpha = 0.12f),
+            draggingContainerColor = colors.surfaceContainerHigh,
+            titleColor = colors.onSurface,
+            currentTitleColor = colors.primary,
+            subtitleColor = colors.onSurfaceVariant,
+            durationColor = colors.onSurfaceVariant,
+            accentColor = colors.primary,
+            dragHandleColor = colors.onSurfaceVariant.copy(alpha = 0.7f),
+            badgeBackground = colors.primary.copy(alpha = 0.12f),
+            titleStyle = typography.bodyLarge,
+            subtitleStyle = typography.bodySmall,
+            badgeStyle = typography.labelSmall,
+            durationStyle = typography.labelMedium,
+            artworkTextStyle = typography.titleMedium,
+            artworkBackground = colors.surfaceContainerHigh,
+            artworkTileStyle = artworkTileStyle,
+        )
+    }
+}
 
 /**
  * Queue screen: the player's playlist in order, with the current item
@@ -206,6 +270,9 @@ private fun QueueList(
     var draggingIndex by remember { mutableStateOf(-1) }
     var dragOffsetY by remember { mutableStateOf(0f) }
     val rowPitchPx = with(LocalDensity.current) { (QueueRowHeight + QueueRowSpacing).toPx() }
+    // Resolved once for the whole list: every row would otherwise read the
+    // colour scheme and typography from composition locals on its own.
+    val rowStyle = rememberQueueRowStyle()
 
     LazyColumn(
         state = listState,
@@ -224,6 +291,7 @@ private fun QueueList(
             val handleRemove = remember(index, onRemove) { { onRemove(index) } }
             QueueRow(
                 item = item,
+                style = rowStyle,
                 isCurrent = isCurrent,
                 // Only the current row draws a state icon, so a play/pause
                 // change must not look like a parameter change on every visible
@@ -272,6 +340,7 @@ private fun QueueList(
 @Composable
 private fun QueueRow(
     item: PlaybackTrack,
+    style: QueueRowStyle,
     isCurrent: Boolean,
     isPlaying: Boolean,
     isDragging: Boolean,
@@ -279,8 +348,6 @@ private fun QueueRow(
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
-
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -288,9 +355,9 @@ private fun QueueRow(
             .clip(QueueRowShape)
             .background(
                 when {
-                    isCurrent -> colors.primary.copy(alpha = 0.12f)
-                    isDragging -> colors.surfaceContainerHigh
-                    else -> colors.surfaceContainer
+                    isCurrent -> style.currentContainerColor
+                    isDragging -> style.draggingContainerColor
+                    else -> style.containerColor
                 },
             )
             .clickable(onClickLabel = "Play this track", onClick = onSelect)
@@ -300,7 +367,7 @@ private fun QueueRow(
         Icon(
             imageVector = Icons.Rounded.DragHandle,
             contentDescription = "Reorder handle",
-            tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
+            tint = style.dragHandleColor,
             modifier = Modifier.size(20.dp),
         )
 
@@ -318,7 +385,10 @@ private fun QueueRow(
             artworkUri = item.artworkUri,
             title = item.title,
             modifier = Modifier.size(40.dp),
-            cornerRadius = 6.dp,
+            cornerRadius = QueueArtworkCornerRadius,
+            textStyle = style.artworkTextStyle,
+            backgroundColor = style.artworkBackground,
+            tileStyle = style.artworkTileStyle,
         )
 
         Spacer(modifier = Modifier.width(10.dp))
@@ -330,9 +400,9 @@ private fun QueueRow(
             ) {
                 Text(
                     text = item.title,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = style.titleStyle,
                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isCurrent) colors.primary else colors.onSurface,
+                    color = if (isCurrent) style.currentTitleColor else style.titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -341,14 +411,14 @@ private fun QueueRow(
                 Spacer(modifier = Modifier.width(6.dp))
 
                 Surface(
-                    color = colors.primary.copy(alpha = 0.12f),
+                    color = style.badgeBackground,
                     shape = FormatBadgeShape,
                 ) {
                     Text(
                         text = format,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = style.badgeStyle,
                         fontWeight = FontWeight.Bold,
-                        color = colors.primary,
+                        color = style.accentColor,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                     )
                 }
@@ -357,8 +427,8 @@ private fun QueueRow(
             if (!item.artist.isNullOrBlank()) {
                 Text(
                     text = item.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
+                    style = style.subtitleStyle,
+                    color = style.subtitleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -368,14 +438,14 @@ private fun QueueRow(
         if (isCurrent) {
             if (isPlaying) {
                 PlayingEqualizer(
-                    color = colors.primary,
+                    color = style.accentColor,
                     modifier = Modifier.size(16.dp),
                 )
             } else {
                 Icon(
                     imageVector = Icons.Rounded.GraphicEq,
                     contentDescription = "Paused",
-                    tint = colors.primary,
+                    tint = style.accentColor,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -385,15 +455,15 @@ private fun QueueRow(
 
         Text(
             text = durationLabel,
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant,
+            style = style.durationStyle,
+            color = style.durationColor,
         )
 
         IconButton(onClick = onRemove) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "Remove from queue",
-                tint = colors.onSurfaceVariant,
+                tint = style.subtitleColor,
             )
         }
     }

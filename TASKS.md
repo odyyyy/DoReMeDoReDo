@@ -2035,3 +2035,103 @@ because their URIs did not resolve to an HLS type there.
 - Real device run: tapped a library FLAC track; logcat shows `AudioTrack: start`
   and audio focus granted (no HLS crash), and `dumpsys media_session` shows the
   item loaded with position advancing.
+
+---
+
+## Task 35 — Keep bottom-navigation tabs composed and trim artwork work
+
+**Status:** DONE  
+**Priority:** Critical  
+**Depends on:** Tasks 28–31
+
+### Goal
+
+Remove the remaining lag when switching between the bottom-navigation tabs, and
+reduce the per-row work that made the Tracks list feel heavy while scrolling or
+arriving. Task 29 identified retained tab composition as the biggest remaining
+lever but deliberately left it unimplemented.
+
+### Root cause
+
+`NavHost` disposes the destination it leaves. Every tab switch therefore
+re-composed the whole incoming screen — search field, top bar and the first
+visible list rows — and Task 28 measured ~200–250 ms of UI-thread time for the
+Tracks arrival in a debug build. The artwork placeholder also resolved the colour
+scheme, allocated a gradient brush and parsed the title initial inside every
+composed tile; album cards and queue rows additionally read `MaterialTheme` per
+item.
+
+### Work
+
+**Retained tab host (`navigation/AppNavigation.kt`, `navigation/Routes.kt`):**
+- [x] Added `Routes.HOME`, a transparent start destination that only means "the
+      tab host is on screen"; detail routes stay in the `NavHost`.
+- [x] Added `RetainedTabs`, a custom `Layout` that composes each tab the first
+      time it is visited and keeps it composed afterwards. All visited children
+      are measured, but only the selected tab is placed while the host is visible,
+      so unplaced tabs are neither drawn nor hit-tested.
+- [x] Draws the tab host below the `NavHost`; detail screens paint the opaque
+      `DestinationSurface` on top, so the tabs are covered instead of overdrawing
+      behind them.
+- [x] Keeps the tabs placed while the home entry is still in
+      `navController.visibleEntries` during a push transition, then unplaces them
+      once the detail screen has fully arrived.
+- [x] Persisted the selected tab and a visited-tab bitmask with
+      `rememberSaveable`, so restoration recreates only the tabs that were used
+      and keeps the selected one.
+- [x] Made Back return from Albums/Settings to Tracks before exiting, and clear
+      focus on tab/detail navigation so hidden search fields do not keep the IME
+      or cursor work alive.
+- [x] Derived the chrome route from the selected tab while home is showing, so
+      the bottom bar and Mini Player keep their existing visibility rules.
+
+**Artwork and per-item styles:**
+- [x] Added `ArtworkTileStyle` + `rememberArtworkTileStyle()` (`ArtworkTile.kt`)
+      and optional `tileStyle` / `artworkInitial` parameters to `ArtworkTile`
+      and `ArtworkImage`.
+- [x] `TrackRowUi` now carries a precomputed `artworkInitial`; `TrackRowStyle`
+      owns one artwork tile style per list, so a missing cover no longer reads
+      the theme, allocates a brush or parses the title per row.
+- [x] Added `AlbumCardStyle` + `rememberAlbumCardStyle()` and hoisted it once per
+      album grid; the grid cell no longer reads the theme per card.
+- [x] Added `QueueRowStyle` + `rememberQueueRowStyle()` and hoisted it once per
+      queue list, including the artwork placeholder and row background variants.
+- [x] `LibraryGate` registers its folder-picker launcher only in the states that
+      can open it, instead of once per retained tab even with a healthy library.
+- [x] Remembered the Albums subtitle on its two inputs, matching Tracks.
+
+### Behaviour notes
+
+- Hidden tabs remain composed and keep collecting their lifecycle-aware state.
+  That is intentional: it is what makes a later switch cheap, and it keeps the
+  shared library projections warm. Focus is cleared on every tab change so the
+  hidden search fields do not animate or hold the IME.
+- Tab switches are still instant; there is no cross-fade that would draw two
+  screens per frame. Detail screens keep the existing push slide.
+- Back from Albums or Settings selects Tracks; Back on Tracks still exits.
+
+### Acceptance criteria
+
+- Switching tabs reuses already-composed screens instead of rebuilding the
+  incoming tab, and scroll position/search state survive the switch.
+- Detail screens remain opaque and hide the tab host underneath.
+- The project builds and all unit tests pass.
+
+### Validation performed
+
+- `./gradlew :app:compileDebugKotlin` -> BUILD SUCCESSFUL.
+- `./gradlew :app:testDebugUnitTest :app:assembleDebug` -> BUILD SUCCESSFUL,
+  130 tests, 0 failures.
+- No device or emulator run was performed for this task; the performance change
+  is justified by the removed recomposition work and verified by compilation,
+  tests and the debug build.
+
+### Known limitation
+
+- The tab host still measures every visited tab when the selection changes (so
+  their pending layout invalidations are cleared), but it no longer composes
+  them again. The retained screens therefore keep their lazy-list state without
+  paying the previous full-screen arrival cost.
+- The push transition covers a static tab host rather than sliding the outgoing
+  tab away; the detail surface still animates in as before.
+

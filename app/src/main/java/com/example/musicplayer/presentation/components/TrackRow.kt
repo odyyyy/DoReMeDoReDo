@@ -48,7 +48,8 @@ import com.example.musicplayer.domain.model.Track
  * when the filtered/sorted projection changes (see `buildTracksUiState`).
  *
  * A flat model of `String` values is stable, so a row whose model instance is
- * unchanged can be skipped entirely.
+ * unchanged can be skipped entirely. The placeholder initial is precomputed for
+ * the same reason: a missing cover must not parse the title per row.
  */
 data class TrackRowUi(
     val uri: String,
@@ -57,6 +58,7 @@ data class TrackRowUi(
     val format: String,
     val durationLabel: String,
     val artworkUri: String?,
+    val artworkInitial: String,
 )
 
 /**
@@ -71,6 +73,7 @@ fun Track.toTrackRowUi(): TrackRowUi = TrackRowUi(
     format = extractAudioFormat(uri, title),
     durationLabel = formatDuration(durationMs),
     artworkUri = artworkUri,
+    artworkInitial = artworkInitialOf(title),
 )
 
 /** Row geometry, shared by every row of every list. */
@@ -101,6 +104,7 @@ class TrackRowStyle(
     val accentColor: Color,
     val badgeBackground: Color,
     val artworkBackground: Color,
+    val artworkTileStyle: ArtworkTileStyle,
 )
 
 /** Resolves the theme-dependent values of a track row once per composition. */
@@ -108,7 +112,8 @@ class TrackRowStyle(
 fun rememberTrackRowStyle(): TrackRowStyle {
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
-    return remember(colors, typography) {
+    val artworkTileStyle = rememberArtworkTileStyle(ArtworkCornerRadiusDp.dp)
+    return remember(colors, typography, artworkTileStyle) {
         TrackRowStyle(
             titleStyle = typography.bodyLarge,
             subtitleStyle = typography.bodySmall,
@@ -121,6 +126,7 @@ fun rememberTrackRowStyle(): TrackRowStyle {
             accentColor = colors.primary,
             badgeBackground = colors.primary.copy(alpha = 0.12f),
             artworkBackground = colors.surfaceContainerHigh,
+            artworkTileStyle = artworkTileStyle,
         )
     }
 }
@@ -163,6 +169,8 @@ fun TrackRow(
             cornerRadius = ArtworkCornerRadiusDp.dp,
             textStyle = style.subtitleStyle,
             backgroundColor = style.artworkBackground,
+            tileStyle = style.artworkTileStyle,
+            artworkInitial = row.artworkInitial,
         )
 
         // Vertical spacing comes from the arrangement instead of dedicated
