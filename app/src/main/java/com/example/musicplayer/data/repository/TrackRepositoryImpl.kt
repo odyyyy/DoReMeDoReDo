@@ -33,6 +33,8 @@ class TrackRepositoryImpl @Inject constructor(
 
     override suspend fun getAll(): List<TrackEntity> = trackDao.getAll()
 
+    override suspend fun getByUri(uri: String): TrackEntity? = trackDao.getByUri(uri)
+
     override suspend fun count(): Int = trackDao.count()
 
     override suspend fun getArtworkUris(): List<String> = trackDao.getArtworkUris()

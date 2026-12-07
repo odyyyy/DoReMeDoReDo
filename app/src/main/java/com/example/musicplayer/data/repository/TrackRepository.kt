@@ -42,6 +42,11 @@ interface TrackRepository {
     suspend fun getAll(): List<TrackEntity>
 
     /**
+     * Returns the track with [uri], or `null` when it is no longer indexed.
+     */
+    suspend fun getByUri(uri: String): TrackEntity?
+
+    /**
      * Returns the number of indexed tracks.
      */
     suspend fun count(): Int

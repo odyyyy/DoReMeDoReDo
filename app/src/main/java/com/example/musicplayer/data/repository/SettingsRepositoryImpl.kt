@@ -4,6 +4,9 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.musicplayer.domain.model.LastPlaybackState
 import com.example.musicplayer.domain.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +25,8 @@ class SettingsRepositoryImpl @Inject constructor(
 
     private companion object {
         val KEY_VOLUME_NORMALIZATION = booleanPreferencesKey("volume_normalization_enabled")
+        val KEY_LAST_TRACK_URI = stringPreferencesKey("last_playback_track_uri")
+        val KEY_LAST_POSITION_MS = longPreferencesKey("last_playback_position_ms")
     }
 
     override val isVolumeNormalizationEnabled: Flow<Boolean> = dataStore.data
@@ -32,6 +37,29 @@ class SettingsRepositoryImpl @Inject constructor(
     override suspend fun setVolumeNormalizationEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_VOLUME_NORMALIZATION] = enabled
+        }
+    }
+
+    override val lastPlaybackState: Flow<LastPlaybackState?> = dataStore.data
+        .map { prefs ->
+            val trackUri = prefs[KEY_LAST_TRACK_URI] ?: return@map null
+            LastPlaybackState(
+                trackUri = trackUri,
+                positionMs = prefs[KEY_LAST_POSITION_MS] ?: 0L,
+            )
+        }
+        .flowOn(ioDispatcher)
+        .catch { emit(null) }
+
+    override suspend fun setLastPlaybackState(state: LastPlaybackState?) {
+        dataStore.edit { prefs ->
+            if (state == null) {
+                prefs.remove(KEY_LAST_TRACK_URI)
+                prefs.remove(KEY_LAST_POSITION_MS)
+            } else {
+                prefs[KEY_LAST_TRACK_URI] = state.trackUri
+                prefs[KEY_LAST_POSITION_MS] = state.positionMs
+            }
         }
     }
 }

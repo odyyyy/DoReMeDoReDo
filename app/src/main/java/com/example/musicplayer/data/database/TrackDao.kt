@@ -64,6 +64,13 @@ interface TrackDao {
     suspend fun getAll(): List<TrackEntity>
 
     /**
+     * Returns the track with [uri], or `null` when it is no longer indexed.
+     * Used to rebuild the last played item after a process restart.
+     */
+    @Query("SELECT * FROM tracks WHERE uri = :uri LIMIT 1")
+    suspend fun getByUri(uri: String): TrackEntity?
+
+    /**
      * Returns the number of indexed tracks.
      */
     @Query("SELECT COUNT(*) FROM tracks")

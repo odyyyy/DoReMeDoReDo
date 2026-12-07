@@ -145,6 +145,7 @@ internal class FakeTrackRepository(
     override suspend fun getByFolder(folderUri: String): List<TrackEntity> = entities
     override suspend fun getUrisByFolder(folderUri: String): List<String> = entities.map { it.uri }
     override suspend fun getAll(): List<TrackEntity> = entities
+    override suspend fun getByUri(uri: String): TrackEntity? = entities.firstOrNull { it.uri == uri }
     override suspend fun count(): Int = entities.size
     override suspend fun getArtworkUris(): List<String> = entities.mapNotNull { it.artworkUri }
     override suspend fun hasTracksWithoutArtworkScan(): Boolean =

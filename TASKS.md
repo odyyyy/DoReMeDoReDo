@@ -2135,3 +2135,79 @@ item.
 - The push transition covers a static tab host rather than sliding the outgoing
   tab away; the detail surface still animates in as before.
 
+---
+
+## Task 36 — Persist and restore the last played track and position
+
+**Status:** DONE  
+**Priority:** Medium  
+**Depends on:** Tasks 12, 15, 18
+
+### Goal
+
+Remember the track and position that were playing when the app was last left,
+and restore them (paused) on the next launch, so reopening the app returns the
+user to the same spot without starting playback on its own.
+
+### Work
+
+- [x] Added the pure domain model `domain/model/LastPlaybackState.kt` holding a
+      stable track URI (the Media3 media ID) and a position in ms, with
+      `positionFor(durationMs)` clamping the saved offset into the track.
+- [x] Added `lastPlaybackState` / `setLastPlaybackState` to `SettingsRepository`
+      and stored the two values as DataStore preferences (URI + position),
+      clearing both keys when the state is `null`.
+- [x] Added `TrackDao.getByUri` and the matching repository method so the item
+      is rebuilt from the library on restore, picking up re-scanned metadata
+      instead of resurrecting a stale media item.
+- [x] `PlaybackService` persists on every meaningful change — media-item
+      transition, pause, and seek — plus a periodic 5s tick while playing, which
+      bounds a hard process kill to a few lost seconds. Duplicate snapshots are
+      skipped.
+- [x] Emptying the queue clears the saved state so it does not come back.
+- [x] `onDestroy` writes the exact final position through a service-independent
+      scope, so a normal stop is recorded even though the player is released.
+- [x] Restores at service creation only when the saved track still exists and
+      the player is still empty; it is loaded and prepared but never played.
+      A command issued during startup therefore always wins.
+- [x] The queue itself is not restored; a restored track starts as a one-item
+      queue, matching the documented "do not autoplay" behaviour.
+
+### Out of scope
+
+- Restoring the full queue or its order (the last item is restored alone).
+- Media3 `onPlaybackResumption` / `MediaSessionService` resumption, which would
+  require persisting the queue too.
+- Resuming playback automatically after a restart.
+
+### Acceptance criteria
+
+- Leaving the app while a track plays records that track and its position.
+- Relaunching restores the same track, paused, at the saved position.
+- A saved track that no longer exists in the library is dropped silently.
+- A cleared/emptied queue does not reappear.
+- The app still does not autoplay on launch.
+
+### Key decisions
+
+- Only URI + position are persisted; title, artist, artwork and the CUE clipping
+  window are rebuilt from the library so a rescan is reflected on restore.
+- The position is read on the main thread at the transition/pause/seek/destroy
+  points and the DataStore edit is handed to a small scope that outlives the
+  service, so the final write is not cancelled with the service job.
+- `restoreLastPlaybackState` runs after the `MediaSession` is built and skips
+  itself when the player already has items, so a startup command is never
+  overwritten.
+
+### Validation performed
+
+- `./gradlew testDebugUnitTest` -> 134 tests, 0 failures (includes the new
+  `LastPlaybackStateTest`).
+- `./gradlew assembleDebug assembleDebugAndroidTest` -> BUILD SUCCESSFUL.
+- Added `TrackDao.getByUri` coverage to `TrackDaoTest` (instrumented harness
+  compiles; no device or emulator run was performed for this task).
+
+### Known limitation
+
+- A hard process kill loses at most the periodic-save interval (5s) of progress,
+  because `onDestroy` cannot run in that case.

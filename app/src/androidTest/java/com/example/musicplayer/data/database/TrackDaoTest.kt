@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -74,6 +75,16 @@ class TrackDaoTest {
 
         assertEquals(listOf(second.uri), dao.getUrisByFolder(FOLDER_A))
         assertTrue(dao.getByFolder(FOLDER_B).isEmpty())
+    }
+
+    @Test
+    fun getByUri_returnsOnlyTheMatchingTrack() = runBlocking {
+        val first = sampleTrack(uri = "content://music/1")
+        val second = sampleTrack(uri = "content://music/2")
+        dao.upsertAll(listOf(first, second))
+
+        assertEquals(first, dao.getByUri(first.uri))
+        assertNull(dao.getByUri("content://music/missing"))
     }
 
     @Test

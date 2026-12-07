@@ -17,6 +17,9 @@ import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.example.musicplayer.MainActivity
+import com.example.musicplayer.data.mapper.toTrack
+import com.example.musicplayer.data.repository.TrackRepository
+import com.example.musicplayer.domain.model.LastPlaybackState
 import com.example.musicplayer.domain.repository.SettingsRepository
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -26,6 +29,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -53,9 +59,9 @@ import kotlinx.coroutines.launch
  *   behaviour: swiping the app away while playing leaves playback and the
  *   notification running; when nothing is playing the session is stopped.
  *
- * Playback is not restored after the process is killed; see the notes in
- * `TASKS.md` (Task 18) for the documented limitation and the Media3
- * `onPlaybackResumption` path that would restore it.
+ * The last track and position are persisted while playing and on the way out,
+ * then restored paused on the next launch (see [restoreLastPlaybackState]); the
+ * queue itself is not restored, so a restored track starts as a one-item queue.
  */
 @AndroidEntryPoint
 @UnstableApi
@@ -64,9 +70,26 @@ class PlaybackService : MediaSessionService() {
     @Inject
     lateinit var settingsRepository: SettingsRepository
 
+    @Inject
+    lateinit var trackRepository: TrackRepository
+
     private var mediaSession: MediaSession? = null
     private var volumeNormalizer: VolumeNormalizer? = null
     private var serviceJob: Job? = null
+    private var serviceScope: CoroutineScope? = null
+    private var saveStateJob: Job? = null
+    private var saveStateListener: Player.Listener? = null
+
+    /** Last snapshot handed to DataStore, so duplicate writes are skipped. */
+    private var lastSavedState: LastPlaybackState? = null
+
+    /**
+     * Scope for the final state write in [onDestroy].
+     *
+     * It is deliberately not cancelled with [serviceJob]: a normal service stop
+     * must still be able to finish the DataStore edit after the player is gone.
+     */
+    private val exitSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
         super.onCreate()
@@ -115,7 +138,9 @@ class PlaybackService : MediaSessionService() {
 
         val job = SupervisorJob()
         serviceJob = job
-        CoroutineScope(Dispatchers.Main + job).launch {
+        val scope = CoroutineScope(Dispatchers.Main + job)
+        serviceScope = scope
+        scope.launch {
             settingsRepository.isVolumeNormalizationEnabled.collect { enabled ->
                 normalizer.isEnabled = enabled
             }
@@ -125,14 +150,20 @@ class PlaybackService : MediaSessionService() {
             .setSessionActivity(openAppPendingIntent())
             .setCallback(PlaybackSessionCallback())
             .build()
+
+        // Runs after the session exists, so the restored item goes through the
+        // same player/session path as any other playback.
+        scope.launch { restoreLastPlaybackState(player) }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         mediaSession
 
     override fun onDestroy() {
+        persistStateBeforeDestroy()
         serviceJob?.cancel()
         serviceJob = null
+        serviceScope = null
         volumeNormalizer?.release()
         volumeNormalizer = null
         mediaSession?.run {
@@ -151,6 +182,145 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+
+    /**
+     * Restores the track and position saved before the last exit, then starts
+     * persisting state changes.
+     *
+     * The item is only loaded, never played: the app must not start audio on its
+     * own. A saved track that is no longer in the library is dropped instead of
+     * resurrecting a dead entry. Restoring into a player that already has a
+     * queue is skipped, so a command issued during startup always wins.
+     */
+    private suspend fun restoreLastPlaybackState(player: ExoPlayer) {
+        val saved = settingsRepository.lastPlaybackState.first()
+        if (saved != null && player.mediaItemCount == 0) {
+            val track = trackRepository.getByUri(saved.trackUri)?.toTrack()
+            if (track == null) {
+                settingsRepository.setLastPlaybackState(null)
+            } else {
+                val positionMs = saved.positionFor(track.durationMs)
+                player.setMediaItem(track.toMediaItem(), positionMs)
+                player.prepare()
+                lastSavedState = LastPlaybackState(saved.trackUri, positionMs)
+            }
+        }
+        startSavingLastPlaybackState(player)
+    }
+
+    /**
+     * Persists the current track and position on every meaningful change and
+     * periodically while playback advances.
+     *
+     * A hard process kill cannot run [onDestroy], so the periodic tick is what
+     * bounds the lost progress to [SAVE_STATE_INTERVAL_MS] in that case.
+     */
+    private fun startSavingLastPlaybackState(player: ExoPlayer) {
+        val scope = serviceScope ?: return
+
+        val listener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                saveLastPlaybackState(player)
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                // Pausing is the most common way to leave the app; persist the
+                // exact position instead of waiting for the next periodic tick.
+                if (!isPlaying) saveLastPlaybackState(player)
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                // A seek while paused would otherwise never be persisted.
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    saveLastPlaybackState(player)
+                }
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                // An emptied queue must not come back on the next launch.
+                if (events.contains(Player.EVENT_TIMELINE_CHANGED) &&
+                    player.mediaItemCount == 0
+                ) {
+                    clearLastPlaybackState()
+                }
+            }
+        }
+        saveStateListener = listener
+        player.addListener(listener)
+
+        saveStateJob = scope.launch {
+            while (isActive) {
+                delay(SAVE_STATE_INTERVAL_MS)
+                if (player.isPlaying) saveLastPlaybackState(player)
+            }
+        }
+    }
+
+    /**
+     * Persists the current item and position, skipping duplicate snapshots.
+     *
+     * Called on the main thread only, so [lastSavedState] needs no
+     * synchronisation. Writes are launched in call order on the main dispatcher,
+     * which keeps DataStore's edit queue in the same order.
+     */
+    private fun saveLastPlaybackState(player: Player) {
+        val item = player.currentMediaItem ?: return
+        val state = LastPlaybackState(
+            trackUri = item.mediaId,
+            // A finished track restores from the beginning, not at its end.
+            positionMs = if (player.playbackState == Player.STATE_ENDED) {
+                0L
+            } else {
+                player.currentPosition.coerceAtLeast(0L)
+            },
+        )
+        if (state == lastSavedState) return
+        lastSavedState = state
+        (serviceScope ?: exitSaveScope).launch {
+            settingsRepository.setLastPlaybackState(state)
+        }
+    }
+
+    private fun clearLastPlaybackState() {
+        lastSavedState = null
+        (serviceScope ?: exitSaveScope).launch {
+            settingsRepository.setLastPlaybackState(null)
+        }
+    }
+
+    /**
+     * Writes the final track and position before the player is released.
+     *
+     * The position is read here, on the main thread; the DataStore edit is
+     * handed to [exitSaveScope], which survives the service, so a normal stop
+     * records the exact position even though [serviceJob] is about to be
+     * cancelled.
+     */
+    private fun persistStateBeforeDestroy() {
+        val player = mediaSession?.player ?: return
+
+        saveStateListener?.let(player::removeListener)
+        saveStateListener = null
+        saveStateJob?.cancel()
+        saveStateJob = null
+
+        val item = player.currentMediaItem ?: return
+        val state = LastPlaybackState(
+            trackUri = item.mediaId,
+            positionMs = if (player.playbackState == Player.STATE_ENDED) {
+                0L
+            } else {
+                player.currentPosition.coerceAtLeast(0L)
+            },
+        )
+        exitSaveScope.launch {
+            settingsRepository.setLastPlaybackState(state)
+        }
+    }
 
     /**
      * Exposes the read-only shuffle-order command to the app's controller.
@@ -224,5 +394,14 @@ class PlaybackService : MediaSessionService() {
         }
 
         return if (position == result.size) result else result.copyOf(position)
+    }
+
+    private companion object {
+        /**
+         * How often the position is persisted while playback advances. Five
+         * seconds keeps a hard process kill from losing more than a few
+         * seconds of progress without writing DataStore too often.
+         */
+        const val SAVE_STATE_INTERVAL_MS = 5_000L
     }
 }
