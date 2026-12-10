@@ -316,6 +316,12 @@ fun AppNavigation(
  * animates its own size while it comes and goes, so the Mini Player follows that
  * motion instead of jumping by a bar height.
  *
+ * Each slot is wrapped in a `Box` so the slot always contributes exactly one
+ * measurable. `AnimatedVisibility` composes no node at all while it is hidden,
+ * which made the slot's child list empty on the first frame — before the
+ * back stack has resolved `chromeRoute` and both pieces are hidden — and the
+ * measure policy then indexed a child that did not exist.
+ *
  * @param miniPlayer Mini Player content. Must be the slot's first child.
  * @param bottomBar Navigation bar content. Must be the slot's second child.
  */
@@ -330,41 +336,46 @@ private fun BottomChrome(
     Layout(
         modifier = modifier,
         content = {
-            AnimatedVisibility(
-                visible = showMiniPlayer,
-                enter = fadeIn(
-                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = LinearOutSlowInEasing),
-                ) + slideInVertically(
-                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
-                ) { halfHeight -> halfHeight / 2 },
-                exit = fadeOut(
-                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = LinearOutSlowInEasing),
-                ) + slideOutVertically(
-                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
-                ) { halfHeight -> halfHeight / 2 },
-            ) {
-                miniPlayer()
+            Box {
+                AnimatedVisibility(
+                    visible = showMiniPlayer,
+                    enter = fadeIn(
+                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = LinearOutSlowInEasing),
+                    ) + slideInVertically(
+                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+                    ) { halfHeight -> halfHeight / 2 },
+                    exit = fadeOut(
+                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = LinearOutSlowInEasing),
+                    ) + slideOutVertically(
+                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+                    ) { halfHeight -> halfHeight / 2 },
+                ) {
+                    miniPlayer()
+                }
             }
 
-            AnimatedVisibility(
-                visible = showBottomBar,
-                enter = fadeIn(
-                    animationSpec = tween(NAVIGATION_ANIMATION_MS),
-                ) + expandVertically(
-                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
-                    expandFrom = Alignment.Bottom,
-                ),
-                exit = fadeOut(
-                    animationSpec = tween(NAVIGATION_ANIMATION_MS),
-                ) + shrinkVertically(
-                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
-                    shrinkTowards = Alignment.Bottom,
-                ),
-            ) {
-                bottomBar()
+            Box {
+                AnimatedVisibility(
+                    visible = showBottomBar,
+                    enter = fadeIn(
+                        animationSpec = tween(NAVIGATION_ANIMATION_MS),
+                    ) + expandVertically(
+                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+                        expandFrom = Alignment.Bottom,
+                    ),
+                    exit = fadeOut(
+                        animationSpec = tween(NAVIGATION_ANIMATION_MS),
+                    ) + shrinkVertically(
+                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+                        shrinkTowards = Alignment.Bottom,
+                    ),
+                ) {
+                    bottomBar()
+                }
             }
         },
     ) { measurables, constraints ->
+        // Both slots always exist, so they can be measured by position.
         val miniPlayerPlaceable = measurables[0].measure(constraints)
         val bottomBarPlaceable = measurables[1].measure(constraints)
 

@@ -2301,6 +2301,12 @@ finished leaving.
       above it follows that motion instead of jumping by a bar height.
 - [x] The chrome's exit never resizes anything, so nothing "stretches" a second
       after a screen opens.
+- [x] Fixed a launch crash this slot introduced: `AnimatedVisibility` composes no
+      node at all while it is hidden, so on the very first frame — before the
+      back stack has resolved `chromeRoute`, when both pieces are hidden — the
+      slot had zero children and the measure policy threw
+      `IndexOutOfBoundsException` on `measurables[0]`. Each slot is now wrapped
+      in a `Box`, which always contributes exactly one measurable.
 
 ### Out of scope
 
@@ -2319,5 +2325,8 @@ finished leaving.
 
 - `./gradlew :app:assembleDebug :app:testDebugUnitTest` -> BUILD SUCCESSFUL
   (all existing unit tests pass).
+- The launch crash was reproduced from the reported logcat, traced to the empty
+  child list described above, and removed by the `Box`-wrapped slots; the build
+  and the existing unit tests were re-run after that change.
 - Behaviour verified by code review of the reservation, anchoring and hit-test
   consequences; runtime verification is left to the project owner.
