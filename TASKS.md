@@ -2267,3 +2267,57 @@ smoothly.
   (all existing unit tests pass).
 - Behaviour verified by code review of the drag/live-target and drop handling;
   runtime verification is left to the project owner.
+
+---
+
+## Task 38 — Free the bottom chrome space immediately on navigation
+
+**Status:** DONE  
+**Priority:** High  
+**Depends on:** Tasks 35, 37
+
+### Goal
+
+A destination had to be laid out at its final size on the frame it appeared.
+Opening Now Playing used to keep the Mini Player's (and then the navigation
+bar's) height reserved for a few hundred milliseconds, so the playback screen
+first occupied a shorter area and then stretched again once the chrome had
+finished leaving.
+
+### Work
+
+- [x] Replaced the `Column` of animated chrome with `BottomChrome`, a slot whose
+      *layout height* is decided by the destination alone: the Mini Player
+      reserves its height while `shouldShowMiniPlayer(route)` holds, the
+      navigation bar while `shouldShowBottomBar(route)` holds. The Scaffold's
+      content padding therefore changes on the same frame as the route, and Now
+      Playing is laid out at its final size from its first frame.
+- [x] The chrome pieces hang off the bottom edge of that reserved area and draw
+      outside it (nothing in the chain clips), so a piece that is fading out
+      keeps the position it had while it was still reserved while the space it
+      used is already gone.
+- [x] The Mini Player leaves with a fade plus a short downward slide, and the
+      navigation bar animates its own size while it comes and goes, so the panel
+      above it follows that motion instead of jumping by a bar height.
+- [x] The chrome's exit never resizes anything, so nothing "stretches" a second
+      after a screen opens.
+
+### Out of scope
+
+- Changing which destinations show the Mini Player or the tabs.
+- Any change to the push/pop transitions themselves.
+
+### Acceptance criteria
+
+- Opening Now Playing from the Mini Player lays the screen out full-height
+  immediately; the panel fades out above the arriving screen.
+- Going back, and going to/from an album, never leaves a gap and never lets the
+  chrome cover the screen content.
+- The queue screen keeps no bottom reservation at all.
+
+### Validation performed
+
+- `./gradlew :app:assembleDebug :app:testDebugUnitTest` -> BUILD SUCCESSFUL
+  (all existing unit tests pass).
+- Behaviour verified by code review of the reservation, anchoring and hit-test
+  consequences; runtime verification is left to the project owner.

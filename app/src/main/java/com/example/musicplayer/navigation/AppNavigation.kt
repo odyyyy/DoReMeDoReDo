@@ -7,13 +7,16 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,6 +34,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
@@ -62,7 +66,10 @@ import com.example.musicplayer.presentation.settings.SettingsScreen
  *
  * Both are decided per destination (see [shouldShowBottomBar] and
  * [shouldShowMiniPlayer]) and the Scaffold reserves their height as content
- * padding, so screen content is never covered.
+ * padding, so screen content is never covered. That reservation follows the
+ * route immediately — the chrome fades inside it, see [BottomChrome] — because
+ * an animated reservation made a freshly opened destination stretch again a
+ * moment after it appeared.
  *
  * ## Retained tabs
  *
@@ -185,36 +192,38 @@ fun AppNavigation(
         containerColor = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
-            // The bar and the Mini Player animate on their own (tab indicator,
-            // playback progress line). A dedicated graphics layer keeps those
-            // invalidations inside the bar, so a nav-bar animation frame
-            // re-records this strip instead of the whole library screen behind
-            // it.
-            Column(
+            // The chrome reserves its height from the destination alone, never
+            // from an animation: a screen that has just become active is laid
+            // out with its final content padding on its first frame, instead of
+            // opening one Mini Player short and stretching again once the
+            // panel has finished animating out. The pieces hang off the bottom
+            // edge of the slot (see [BottomChrome]), so a fading piece keeps
+            // its place while the space it used is already gone.
+            BottomChrome(
+                showMiniPlayer = shouldShowMiniPlayer(chromeRoute),
+                showBottomBar = shouldShowBottomBar(chromeRoute),
+                // The chrome animates on its own (tab indicator, playback
+                // progress line). A dedicated graphics layer keeps those
+                // invalidations inside this strip, so a chrome animation frame
+                // re-records the strip instead of the whole library behind it.
                 modifier = Modifier
                     .windowInsetsPadding(
                         WindowInsets.navigationBars.only(WindowInsetsSides.Bottom),
                     )
                     .graphicsLayer(),
-            ) {
-                if (shouldShowMiniPlayer(chromeRoute)) {
+                miniPlayer = {
                     MiniPlayerHost(
                         viewModel = playerViewModel,
                         onOpenNowPlaying = onOpenNowPlaying,
                     )
-                }
-
-                AnimatedVisibility(
-                    visible = shouldShowBottomBar(chromeRoute),
-                    enter = fadeIn(animationSpec = tween(NAVIGATION_ANIMATION_MS)),
-                    exit = fadeOut(animationSpec = tween(NAVIGATION_ANIMATION_MS)),
-                ) {
+                },
+                bottomBar = {
                     AppBottomBar(
                         currentRoute = selectedTab.route,
                         onNavigate = onNavigateTab,
                     )
-                }
-            }
+                },
+            )
         },
     ) { innerPadding ->
         Box(
@@ -286,6 +295,92 @@ fun AppNavigation(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Bottom chrome slot: the Mini Player above the bottom navigation bar.
+ *
+ * The slot's own height is decided by the destination, never by an animation, so
+ * a screen that has just become active is laid out with the final content
+ * padding on its very first frame. (Animating this height was what made Now
+ * Playing open one Mini Player short and then stretch again once the panel had
+ * finished leaving.)
+ *
+ * The pieces are placed hanging off the *bottom* edge of that reserved area and
+ * are allowed to draw outside it — nothing in this chain clips. A piece that is
+ * leaving therefore keeps the exact position it had while it was still reserved,
+ * even though the space it used is already available to the screen above, and a
+ * piece that stays slides down as the space below it closes. The navigation bar
+ * animates its own size while it comes and goes, so the Mini Player follows that
+ * motion instead of jumping by a bar height.
+ *
+ * @param miniPlayer Mini Player content. Must be the slot's first child.
+ * @param bottomBar Navigation bar content. Must be the slot's second child.
+ */
+@Composable
+private fun BottomChrome(
+    showMiniPlayer: Boolean,
+    showBottomBar: Boolean,
+    miniPlayer: @Composable () -> Unit,
+    bottomBar: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Layout(
+        modifier = modifier,
+        content = {
+            AnimatedVisibility(
+                visible = showMiniPlayer,
+                enter = fadeIn(
+                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = LinearOutSlowInEasing),
+                ) + slideInVertically(
+                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+                ) { halfHeight -> halfHeight / 2 },
+                exit = fadeOut(
+                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = LinearOutSlowInEasing),
+                ) + slideOutVertically(
+                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+                ) { halfHeight -> halfHeight / 2 },
+            ) {
+                miniPlayer()
+            }
+
+            AnimatedVisibility(
+                visible = showBottomBar,
+                enter = fadeIn(
+                    animationSpec = tween(NAVIGATION_ANIMATION_MS),
+                ) + expandVertically(
+                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Bottom,
+                ),
+                exit = fadeOut(
+                    animationSpec = tween(NAVIGATION_ANIMATION_MS),
+                ) + shrinkVertically(
+                    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Bottom,
+                ),
+            ) {
+                bottomBar()
+            }
+        },
+    ) { measurables, constraints ->
+        val miniPlayerPlaceable = measurables[0].measure(constraints)
+        val bottomBarPlaceable = measurables[1].measure(constraints)
+
+        // What the current destination owns. A piece that is still fading out
+        // contributes nothing, which is exactly what releases the space while
+        // the piece itself is still on screen. The navigation bar's own height
+        // animates while it arrives, so the reservation tracks it and the
+        // content above is never covered.
+        val reservedHeight =
+            (if (showMiniPlayer) miniPlayerPlaceable.height else 0) +
+                (if (showBottomBar) bottomBarPlaceable.height else 0)
+
+        layout(constraints.maxWidth, reservedHeight) {
+            val bottomBarTop = reservedHeight - bottomBarPlaceable.height
+            bottomBarPlaceable.place(0, bottomBarTop)
+            miniPlayerPlaceable.place(0, bottomBarTop - miniPlayerPlaceable.height)
         }
     }
 }
