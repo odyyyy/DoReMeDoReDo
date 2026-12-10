@@ -1,5 +1,7 @@
 package com.example.musicplayer.presentation.queue
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -32,8 +34,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,11 +63,22 @@ import com.example.musicplayer.presentation.components.PlayingEqualizer
 import com.example.musicplayer.presentation.components.extractAudioFormat
 import com.example.musicplayer.presentation.components.formatDuration
 import com.example.musicplayer.presentation.components.rememberArtworkTileStyle
+import kotlinx.coroutines.delay
 
 /** Fixed row and spacing geometry so drag reordering can convert pixels to rows. */
 private val QueueRowHeight = 68.dp
 private val QueueRowSpacing = 6.dp
 private val QueueArtworkCornerRadius = 6.dp
+
+/** How long a row takes to slide into the gap the dragged row opens up. */
+private const val QUEUE_ROW_SHIFT_MS = 140
+
+/**
+ * Grace period a finished drag keeps its arrangement while the player applies
+ * the move. It is only a safety net for a rejected move: the arrangement is
+ * normally replaced by the player's own order as soon as the playlist changes.
+ */
+private const val QUEUE_DRAG_SETTLE_MS = 600L
 
 /** Constant shapes, shared by every row instead of allocated per recomposition. */
 private val QueueRowShape = RoundedCornerShape(12.dp)
@@ -267,12 +283,47 @@ private fun QueueList(
     modifier: Modifier = Modifier,
 ) {
     val items = queue.items
-    var draggingIndex by remember { mutableStateOf(-1) }
-    var dragOffsetY by remember { mutableStateOf(0f) }
+
+    // Drag arrangement. The indices are remembered together with the item list
+    // they were computed from, so the moment the player publishes a new order
+    // the arrangement is stale and the real queue is drawn again — that is what
+    // makes the drop free of a flick back to the old order.
+    var dragFrom by remember { mutableIntStateOf(-1) }
+    var dragTo by remember { mutableIntStateOf(-1) }
+    var dragItems by remember { mutableStateOf<List<PlaybackTrack>?>(null) }
+    var settling by remember { mutableStateOf(false) }
+
+    // Written by the gesture and read only inside `graphicsLayer` lambdas, so a
+    // drag event moves one row's layer instead of recomposing the list.
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
+    // The gesture block outlives recompositions that keep the same keys, so the
+    // playlist has to be read through an updated reference.
+    val currentItems by rememberUpdatedState(items)
+
     val rowPitchPx = with(LocalDensity.current) { (QueueRowHeight + QueueRowSpacing).toPx() }
     // Resolved once for the whole list: every row would otherwise read the
     // colour scheme and typography from composition locals on its own.
     val rowStyle = rememberQueueRowStyle()
+
+    fun resetDrag() {
+        dragFrom = -1
+        dragTo = -1
+        dragItems = null
+        dragOffsetY = 0f
+        settling = false
+    }
+
+    /** True while the drag arrangement still describes the player's playlist. */
+    val dragActive = dragFrom >= 0 && dragItems === items
+
+    // Only reachable when the player refuses the move; a completed move changes
+    // the item list and clears the arrangement on its own.
+    LaunchedEffect(settling) {
+        if (!settling) return@LaunchedEffect
+        delay(QUEUE_DRAG_SETTLE_MS)
+        resetDrag()
+    }
 
     LazyColumn(
         state = listState,
@@ -285,10 +336,26 @@ private fun QueueList(
             items = items,
             contentType = { _, _ -> "queueItem" },
         ) { index, item ->
-            val isDragging = index == draggingIndex
+            val isDragged = dragActive && index == dragFrom
             val isCurrent = index == queue.currentIndex
             val handleSelect = remember(index, onSelect) { { onSelect(index) } }
             val handleRemove = remember(index, onRemove) { { onRemove(index) } }
+
+            // Rows between the dragged row and the live drop target step one
+            // slot towards the gap the finger opens, so the list re-arranges
+            // while the row is still being held instead of only on release.
+            val shiftTarget = when {
+                !dragActive || index == dragFrom -> 0f
+                index > dragFrom && index <= dragTo -> -rowPitchPx
+                index >= dragTo && index < dragFrom -> rowPitchPx
+                else -> 0f
+            }
+            val animatedShift by animateFloatAsState(
+                targetValue = shiftTarget,
+                animationSpec = tween(QUEUE_ROW_SHIFT_MS),
+                label = "queueRowShift",
+            )
+
             QueueRow(
                 item = item,
                 style = rowStyle,
@@ -297,39 +364,62 @@ private fun QueueList(
                 // change must not look like a parameter change on every visible
                 // row and re-compose the whole list.
                 isPlaying = isCurrent && isPlaying,
-                isDragging = isDragging,
+                isDragging = isDragged,
                 onSelect = handleSelect,
                 onRemove = handleRemove,
                 modifier = Modifier
-                    .zIndex(if (isDragging) 1f else 0f)
+                    .zIndex(if (isDragged) 1f else 0f)
                     .graphicsLayer {
-                        translationY = if (isDragging) dragOffsetY else 0f
+                        // Deferred reads: a drag frame re-records one small layer
+                        // instead of recomposing the rows. Once the player's own
+                        // order arrives the shift is dropped instantly, because
+                        // the row already sits in its new slot.
+                        translationY = when {
+                            isDragged -> dragOffsetY
+                            dragActive -> animatedShift
+                            else -> 0f
+                        }
                     }
                     .pointerInput(items.size, index, canReorder) {
                         if (!canReorder) return@pointerInput
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
-                                draggingIndex = index
+                                dragFrom = index
+                                dragTo = index
+                                dragItems = currentItems
                                 dragOffsetY = 0f
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
                                 dragOffsetY += dragAmount.y
+                                val target = queueDropTargetIndex(
+                                    fromIndex = index,
+                                    offsetY = dragOffsetY,
+                                    rowPitchPx = rowPitchPx,
+                                    itemCount = currentItems.size,
+                                )
+                                // The only state write that recomposes: the
+                                // target changes a handful of times per drag,
+                                // not once per touch event.
+                                if (target != dragTo) dragTo = target
                             },
                             onDragEnd = {
-                                val from = draggingIndex
-                                val offset = dragOffsetY
-                                draggingIndex = -1
-                                dragOffsetY = 0f
-                                if (from in items.indices) {
-                                    val to = queueDropTargetIndex(from, offset, rowPitchPx, items.size)
-                                    if (to != from) onMove(from, to)
+                                val from = dragFrom
+                                val to = dragTo
+                                val count = currentItems.size
+                                if (from in 0 until count && to in 0 until count && to != from) {
+                                    // Park the dragged row exactly on the slot it
+                                    // was dropped over and keep the whole
+                                    // arrangement until the player reports the
+                                    // move, so nothing snaps back in between.
+                                    dragOffsetY = (to - from) * rowPitchPx
+                                    settling = true
+                                    onMove(from, to)
+                                } else {
+                                    resetDrag()
                                 }
                             },
-                            onDragCancel = {
-                                draggingIndex = -1
-                                dragOffsetY = 0f
-                            },
+                            onDragCancel = { resetDrag() },
                         )
                     },
             )

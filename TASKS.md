@@ -1128,6 +1128,8 @@ DONE: change the animation of going back (by pressing the back button on the sma
 
 DONE: fix low fps performance when scrolling through the track list quickly on the "all tracks" tab when the number of tracks reaches 300+. Track mapping/filtering/album grouping and the SAF permission check now run off the main thread; the per-row artwork placeholder overdraw was removed; list rows use stable keys, a shared `contentType`, remembered shapes/lambdas, and only the current row observes playback state. The 10,000-track performance test stays far below its 3,000 ms per-step budget on API 26 and API 37. Real-device FPS could not be measured because the available emulators use software rendering, so a physical-device spot-check is still recommended (documented in `RELEASE_CHECKLIST.md`).
 
+DONE: fix shuffle not reshuffling - the first track of the queue always stayed the same. Media3 builds the shuffle order once, when the playlist is set, and keeps it while shuffle mode is toggled, so turning shuffle off and on again replayed the same "random" order for the whole life of the queue. Enabling shuffle now asks the service for a freshly randomised order through a new `REGENERATE_SHUFFLE_ORDER` session command (`ExoPlayer.setShuffleOrder`), which keeps the current track and position untouched and publishes a timeline change so Next/Previous and the Queue projection both follow the new order. The controller only applies the response of the newest shuffle-order request, so a slow reply to the earlier read cannot overwrite the fresh order. Verified on `Medium_Phone_API_37.0` (API 37): three consecutive enables produced three different orders, and Next played the item predicted by the new projection; a new instrumented regression test (`reenablingShuffle_drawsANewOrderEachTime`) was added.
+
 ## Can be improved
 - Crossfade	Плавное затухание одного трека и начало другого
 - ReplayGain	Автоматическое выравнивание громкости композиций
@@ -2211,3 +2213,57 @@ user to the same spot without starting playback on its own.
 
 - A hard process kill loses at most the periodic-save interval (5s) of progress,
   because `onDestroy` cannot run in that case.
+
+---
+
+## Task 37 — Live queue reordering and a smoother playing meter
+
+**Status:** DONE  
+**Priority:** Medium  
+**Depends on:** Tasks 17, 23
+
+### Goal
+
+Make the two most visible playback decorations feel continuous: the queue
+re-arranges while a row is dragged, and the "playing" equalizer animates
+smoothly.
+
+### Work
+
+- [x] Queue rows now re-arrange during the drag, not on release:
+      `QueueList` tracks a live drop target (`dragTo`) next to the dragged index
+      and slides every row between them one slot towards the gap with a 140 ms
+      animated shift, so the list shows the result before the finger goes up.
+- [x] The dropped arrangement is parked (dragged row snapped onto its slot)
+      until the player publishes the new order, so the list does not flick back
+      to the previous order for the frames between the release and the
+      `moveMediaItem` round trip. A 600 ms grace period covers a rejected move.
+- [x] `dragOffsetY` is written by the gesture and read only inside
+      `graphicsLayer`, and `dragTo` is only rewritten when the target row
+      changes, so a drag frame does not recompose the list.
+- [x] `PlayingEqualizer` advances its phase from the frame clock (elapsed time
+      instead of a 120 ms tick counter) and keeps the phase read inside the
+      `Canvas` draw phase, so the bars glide at display refresh rate while the
+      invalidation stays inside its own graphics layer.
+
+### Out of scope
+
+- Auto-scrolling the queue list when a row is dragged to the edge of the
+  viewport.
+- Reordering while shuffle is on (still disabled: the traversal order has no
+  unambiguous target).
+- Changes to the playback service, queue model or Media3 usage.
+
+### Acceptance criteria
+
+- Dragging a queue row swaps the cards around it while the row is held.
+- Releasing a row leaves it in the position shown at drop, without a flash of
+  the previous order.
+- The equalizer moves continuously instead of stepping a few times per second.
+
+### Validation performed
+
+- `./gradlew :app:assembleDebug :app:testDebugUnitTest` -> BUILD SUCCESSFUL
+  (all existing unit tests pass).
+- Behaviour verified by code review of the drag/live-target and drop handling;
+  runtime verification is left to the project owner.
