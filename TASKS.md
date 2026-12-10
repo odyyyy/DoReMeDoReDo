@@ -2330,3 +2330,59 @@ finished leaving.
   and the existing unit tests were re-run after that change.
 - Behaviour verified by code review of the reservation, anchoring and hit-test
   consequences; runtime verification is left to the project owner.
+
+---
+
+## Task 39 — One continuous motion for opening and leaving playback screens
+
+**Status:** DONE  
+**Priority:** Medium  
+**Depends on:** Tasks 30, 38
+
+### Goal
+
+Now Playing should arrive and leave in one continuous movement, and returning
+from it should animate instead of cutting to the previous screen.
+
+### Work
+
+- [x] Replaced the push-only transition helpers with `navigationEnter` /
+      `navigationExit`: a 300 ms slide of a fifth of the width, a 200 ms fade in
+      and a 160 ms fade out, all starting on the first frame so a tap is
+      answered immediately.
+- [x] Pop is now the mirror of push (the leaving screen slides right and fades,
+      the revealed screen slides in from the left) instead of
+      `EnterTransition.None` / `ExitTransition.None`, which used to cut straight
+      to the previous screen.
+- [x] The tab host, which is not a NavHost destination, takes part in the same
+      motion: a fraction is animated and applied as a `graphicsLayer`
+      translation of the host's own layer, so it needs to know nothing about the
+      screen width. It stays at zero before the back stack resolves, so startup
+      does not shift it.
+- [x] The chrome animation was separated from the navigation slide into
+      `CHROME_ANIMATION_MS` (240 ms), so the strip is clear before the arriving
+      screen has settled.
+- [x] The Mini Player's *enter* now expands its slot, so its reservation grows
+      with the panel; its exit still has no size animation. Coming back from Now
+      Playing therefore grows the content area smoothly, while a screen opened
+      *over* the chrome is still laid out at its final size on its first frame
+      (Task 38).
+
+### Out of scope
+
+- Predictive back and gesture-driven transitions (the manifest still opts out).
+- New destinations or changes to which chrome a destination shows.
+
+### Acceptance criteria
+
+- Opening Now Playing is one slide + fade at a steady speed, with an immediate
+  response to the tap that opened it.
+- Going back animates: the playback screen leaves to the right while the tab
+  host slides back into place.
+- No visible screen is re-laid out in a single frame while the user can see it.
+
+### Validation performed
+
+- `./gradlew :app:assembleDebug :app:testDebugUnitTest` -> BUILD SUCCESSFUL
+  (all existing unit tests pass, `compileDebugKotlin` re-run from scratch).
+- Durations and easing are a judgement call and are left to the project owner.

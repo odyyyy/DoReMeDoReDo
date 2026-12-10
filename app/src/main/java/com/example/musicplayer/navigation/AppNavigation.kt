@@ -4,15 +4,16 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -85,9 +86,11 @@ import com.example.musicplayer.presentation.settings.SettingsScreen
  * The `NavHost` still owns the detail screens (`album_detail`, `now_playing`,
  * `queue`) and a transparent [Routes.HOME] start destination that represents
  * "the retained tab host is on screen". It is drawn above the tab host so an
- * opaque detail screen covers the tabs; during a push transition the tabs stay
- * placed until the detail screen has fully arrived, then they are unplaced so
- * they no longer overdraw the window.
+ * opaque detail screen covers the tabs; during a transition the tabs stay placed
+ * until the incoming screen has fully arrived, then they are unplaced so they no
+ * longer overdraw the window. The tab host shifts sideways with the same
+ * shared-axis motion, so it is part of the movement instead of only being
+ * covered by it (see the shift applied to [RetainedTabs] below).
  *
  * Two ViewModels live at this level and are shared by every destination:
  * - [LibraryViewModel], so switching tabs never re-triggers a folder check or a
@@ -231,6 +234,25 @@ fun AppNavigation(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            // The tab host takes part in the same shared-axis motion as the
+            // destinations: it moves out of the way while a detail screen is
+            // pushed and travels back while one leaves, so returning to it is a
+            // movement instead of the popped screen simply disappearing. The
+            // offset is a fraction applied to the host's own layer, so nothing
+            // here needs to know the screen width.
+            val tabHostShift by animateFloatAsState(
+                targetValue = if (currentRoute == null || onHome) {
+                    0f
+                } else {
+                    -1f / NAVIGATION_SLIDE_FRACTION
+                },
+                animationSpec = tween(
+                    durationMillis = NAVIGATION_SLIDE_MS,
+                    easing = FastOutSlowInEasing,
+                ),
+                label = "tabHostShift",
+            )
+
             // Drawn first, i.e. below the NavHost. The detail destinations paint
             // an opaque background (see DestinationSurface) and therefore cover
             // the retained tabs without either side paying for an extra
@@ -242,19 +264,34 @@ fun AppNavigation(
                 libraryViewModel = libraryViewModel,
                 onOpenQueue = onOpenQueue,
                 onAlbumSelected = onAlbumSelected,
+                modifier = Modifier.graphicsLayer {
+                    translationX = tabHostShift * size.width
+                },
             )
 
             NavHost(
                 navController = navController,
                 startDestination = Routes.HOME,
                 modifier = Modifier.fillMaxSize(),
-                // Detail screens keep the push slide. The home destination is
-                // empty, so its slide is invisible; the tab host stays put and
-                // is covered by the arriving detail surface.
-                enterTransition = { pushEnter() },
-                exitTransition = { pushExit() },
-                popEnterTransition = { EnterTransition.None },
-                popExitTransition = { ExitTransition.None },
+                // Detail screens use one horizontal shared-axis motion in both
+                // directions: the arriving screen slides a fifth of the width
+                // and fades in, the leaving one slides back the other way and
+                // fades out slightly ahead of it. The home destination is empty
+                // and transparent, so its own motion is invisible; the tab host,
+                // which is not a destination, slides along with it (see the
+                // shift applied to [RetainedTabs] below).
+                enterTransition = {
+                    navigationEnter { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION }
+                },
+                exitTransition = {
+                    navigationExit { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION }
+                },
+                popEnterTransition = {
+                    navigationEnter { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION }
+                },
+                popExitTransition = {
+                    navigationExit { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION }
+                },
             ) {
                 composable(Routes.HOME) {
                     // Transparent: the retained tab host below draws the real
@@ -324,6 +361,10 @@ fun AppNavigation(
  *
  * @param miniPlayer Mini Player content. Must be the slot's first child.
  * @param bottomBar Navigation bar content. Must be the slot's second child.
+ *
+ * The chrome comes and goes with [CHROME_ANIMATION_MS], which is deliberately
+ * shorter than [NAVIGATION_SLIDE_MS] so the strip is already clear by the time
+ * the arriving screen has settled.
  */
 @Composable
 private fun BottomChrome(
@@ -339,15 +380,22 @@ private fun BottomChrome(
             Box {
                 AnimatedVisibility(
                     visible = showMiniPlayer,
+                    // The enter expands the slot instead of only sliding, so the
+                    // reservation grows with the panel. Coming *back* from a
+                    // playback screen therefore grows the content back smoothly
+                    // rather than re-laying the leaving screen out in one frame.
+                    // The exit has no size animation on purpose: the space is
+                    // released by the destination change itself.
                     enter = fadeIn(
-                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = LinearOutSlowInEasing),
-                    ) + slideInVertically(
-                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
-                    ) { halfHeight -> halfHeight / 2 },
+                        animationSpec = tween(CHROME_ANIMATION_MS, easing = LinearOutSlowInEasing),
+                    ) + expandVertically(
+                        animationSpec = tween(CHROME_ANIMATION_MS, easing = FastOutSlowInEasing),
+                        expandFrom = Alignment.Bottom,
+                    ),
                     exit = fadeOut(
-                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = LinearOutSlowInEasing),
+                        animationSpec = tween(CHROME_ANIMATION_MS, easing = LinearOutSlowInEasing),
                     ) + slideOutVertically(
-                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+                        animationSpec = tween(CHROME_ANIMATION_MS, easing = FastOutSlowInEasing),
                     ) { halfHeight -> halfHeight / 2 },
                 ) {
                     miniPlayer()
@@ -358,15 +406,15 @@ private fun BottomChrome(
                 AnimatedVisibility(
                     visible = showBottomBar,
                     enter = fadeIn(
-                        animationSpec = tween(NAVIGATION_ANIMATION_MS),
+                        animationSpec = tween(CHROME_ANIMATION_MS),
                     ) + expandVertically(
-                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+                        animationSpec = tween(CHROME_ANIMATION_MS, easing = FastOutSlowInEasing),
                         expandFrom = Alignment.Bottom,
                     ),
                     exit = fadeOut(
-                        animationSpec = tween(NAVIGATION_ANIMATION_MS),
+                        animationSpec = tween(CHROME_ANIMATION_MS),
                     ) + shrinkVertically(
-                        animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
+                        animationSpec = tween(CHROME_ANIMATION_MS, easing = FastOutSlowInEasing),
                         shrinkTowards = Alignment.Bottom,
                     ),
                 ) {
@@ -381,9 +429,13 @@ private fun BottomChrome(
 
         // What the current destination owns. A piece that is still fading out
         // contributes nothing, which is exactly what releases the space while
-        // the piece itself is still on screen. The navigation bar's own height
-        // animates while it arrives, so the reservation tracks it and the
-        // content above is never covered.
+        // the piece itself is still on screen.
+        //
+        // Both heights animate while a piece arrives, so a screen that is being
+        // returned to (the tab host behind a popped playback screen) grows its
+        // area smoothly, while a screen that is being opened over the chrome is
+        // laid out at its final size on its first frame — the chrome's own
+        // height is already excluded the moment the destination changes.
         val reservedHeight =
             (if (showMiniPlayer) miniPlayerPlaceable.height else 0) +
                 (if (showBottomBar) bottomBarPlaceable.height else 0)
@@ -492,26 +544,57 @@ private fun DestinationSurface(content: @Composable () -> Unit) {
     }
 }
 
-/** Entrance of a detail screen: a short slide in from the right. */
-private fun pushEnter(): EnterTransition = slideInHorizontally(
-    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
-) { fullWidth -> fullWidth / PUSH_SLIDE_FRACTION } + fadeIn(
-    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = LinearOutSlowInEasing),
-)
-
-/** Exit of the screen a detail screen is opened from: the opposite slide. */
-private fun pushExit(): ExitTransition = slideOutHorizontally(
-    animationSpec = tween(NAVIGATION_ANIMATION_MS, easing = FastOutSlowInEasing),
-) { fullWidth -> -fullWidth / PUSH_SLIDE_FRACTION } + fadeOut(
-    animationSpec = tween(NAVIGATION_ANIMATION_MS),
-)
-
-/** Duration of the horizontal screen slide used for push navigation. */
-private const val NAVIGATION_ANIMATION_MS = 220
+/**
+ * Entrance of a screen: a short slide from [initialOffsetX] plus a fade.
+ *
+ * The slide runs longer than the fade so the screen is already solid while it is
+ * still settling, which reads as one continuous movement rather than a
+ * cross-fade. Both start on the first frame, so a tap always has an immediate
+ * response.
+ */
+private fun navigationEnter(initialOffsetX: (Int) -> Int): EnterTransition =
+    slideInHorizontally(
+        animationSpec = tween(NAVIGATION_SLIDE_MS, easing = FastOutSlowInEasing),
+        initialOffsetX = initialOffsetX,
+    ) + fadeIn(
+        animationSpec = tween(NAVIGATION_FADE_IN_MS, easing = LinearOutSlowInEasing),
+    )
 
 /**
- * Divisor applied to the screen width for the push slide. A fifth-width
- * travel keeps the motion readable while drawing far less off-screen content
- * than a full-width slide.
+ * Exit of the screen being left: the mirrored slide plus a fade.
+ *
+ * The fade is the shortest of the three because a slide of a fifth of the width
+ * cannot take a screen off the display on its own — the fade is what removes it,
+ * and it has finished by the time the arriving screen has settled.
  */
-private const val PUSH_SLIDE_FRACTION = 5
+private fun navigationExit(targetOffsetX: (Int) -> Int): ExitTransition =
+    slideOutHorizontally(
+        animationSpec = tween(NAVIGATION_SLIDE_MS, easing = FastOutSlowInEasing),
+        targetOffsetX = targetOffsetX,
+    ) + fadeOut(
+        animationSpec = tween(NAVIGATION_FADE_OUT_MS, easing = FastOutLinearInEasing),
+    )
+
+/** Duration of the horizontal screen slide used for push and pop navigation. */
+private const val NAVIGATION_SLIDE_MS = 300
+
+/** Fade of the arriving screen, shorter than its slide so it settles early. */
+private const val NAVIGATION_FADE_IN_MS = 200
+
+/** Fade of the leaving screen, the shortest of the three. */
+private const val NAVIGATION_FADE_OUT_MS = 160
+
+/**
+ * Duration of the bottom chrome's own come-and-go animation.
+ *
+ * Shorter than [NAVIGATION_SLIDE_MS]: the chrome is a thin strip drawn in front
+ * of the arriving screen, so it should be gone before that screen has settled.
+ */
+private const val CHROME_ANIMATION_MS = 240
+
+/**
+ * Divisor applied to the screen width for the slide. A fifth-width travel keeps
+ * the motion readable while drawing far less off-screen content than a
+ * full-width slide.
+ */
+private const val NAVIGATION_SLIDE_FRACTION = 5
