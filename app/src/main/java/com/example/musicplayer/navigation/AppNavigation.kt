@@ -9,11 +9,10 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -35,7 +34,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
@@ -256,14 +254,21 @@ fun AppNavigation(
             // movement instead of the popped screen simply disappearing. The
             // offset is a fraction applied to the host's own layer, so nothing
             // here needs to know the screen width.
-            val tabHostShift by animateFloatAsState(
+            //
+            // The animation is kept as a State object and read inside the
+            // graphicsLayer block below (draw phase). A frame therefore only
+            // updates that layer's translation: the shared-axis shift adds no
+            // composition or layout work to the screen being returned to.
+            val tabHostShift = animateFloatAsState(
                 targetValue = if (currentRoute == null || onHome) {
                     0f
                 } else {
                     -1f / NAVIGATION_SLIDE_FRACTION
                 },
                 animationSpec = tween(
-                    durationMillis = NAVIGATION_SLIDE_MS,
+                    // Popping back to the home screen follows the shorter pop
+                    // transition; pushing a detail screen keeps the push timing.
+                    durationMillis = if (onHome) POP_SLIDE_MS else NAVIGATION_SLIDE_MS,
                     easing = FastOutSlowInEasing,
                 ),
                 label = "tabHostShift",
@@ -281,7 +286,8 @@ fun AppNavigation(
                 onOpenQueue = onOpenQueue,
                 onAlbumSelected = onAlbumSelected,
                 modifier = Modifier.graphicsLayer {
-                    translationX = tabHostShift * size.width
+                    // Draw-phase read: the animation drives this layer directly.
+                    translationX = tabHostShift.value * size.width
                 },
             )
 
@@ -297,16 +303,33 @@ fun AppNavigation(
                 // which is not a destination, slides along with it (see the
                 // shift applied to [RetainedTabs] below).
                 enterTransition = {
-                    navigationEnter { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION }
+                    navigationEnter(
+                        initialOffsetX = { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION },
+                    )
                 },
                 exitTransition = {
-                    navigationExit { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION }
+                    navigationExit(
+                        targetOffsetX = { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION },
+                    )
                 },
+                // Popping is deliberately shorter than pushing. Back is the path
+                // that reveals a heavy list underneath the playback screen, and
+                // every frame of the transition draws both screens; a 300 ms
+                // cross-draw made it feel heavy. The shorter clock cuts the
+                // number of double-drawn frames without changing the motion.
                 popEnterTransition = {
-                    navigationEnter { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION }
+                    navigationEnter(
+                        initialOffsetX = { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION },
+                        slideMillis = POP_SLIDE_MS,
+                        fadeMillis = POP_FADE_IN_MS,
+                    )
                 },
                 popExitTransition = {
-                    navigationExit { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION }
+                    navigationExit(
+                        targetOffsetX = { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION },
+                        slideMillis = POP_SLIDE_MS,
+                        fadeMillis = POP_FADE_OUT_MS,
+                    )
                 },
             ) {
                 composable(Routes.HOME) {
@@ -396,18 +419,17 @@ private fun BottomChrome(
             Box {
                 AnimatedVisibility(
                     visible = showMiniPlayer,
-                    // The enter expands the slot instead of only sliding, so the
-                    // reservation grows with the panel. Coming *back* from a
-                    // playback screen therefore grows the content back smoothly
-                    // rather than re-laying the leaving screen out in one frame.
-                    // The exit has no size animation on purpose: the space is
-                    // released by the destination change itself.
+                    // Enter and exit animate alpha and translation only — never
+                    // height. A size animation made the slot's reserved height
+                    // change on every frame, which re-laid out the retained tab
+                    // host and the leaving playback screen for the whole Back
+                    // transition. The destination alone now decides the
+                    // reservation, and the panel slides inside it.
                     enter = fadeIn(
                         animationSpec = tween(CHROME_ANIMATION_MS, easing = LinearOutSlowInEasing),
-                    ) + expandVertically(
+                    ) + slideInVertically(
                         animationSpec = tween(CHROME_ANIMATION_MS, easing = FastOutSlowInEasing),
-                        expandFrom = Alignment.Bottom,
-                    ),
+                    ) { halfHeight -> halfHeight / 2 },
                     exit = fadeOut(
                         animationSpec = tween(CHROME_ANIMATION_MS, easing = LinearOutSlowInEasing),
                     ) + slideOutVertically(
@@ -421,18 +443,18 @@ private fun BottomChrome(
             Box {
                 AnimatedVisibility(
                     visible = showBottomBar,
+                    // Same rule as the Mini Player: translation, not size, so the
+                    // bar's appearance never re-measures the content above it.
                     enter = fadeIn(
                         animationSpec = tween(CHROME_ANIMATION_MS),
-                    ) + expandVertically(
+                    ) + slideInVertically(
                         animationSpec = tween(CHROME_ANIMATION_MS, easing = FastOutSlowInEasing),
-                        expandFrom = Alignment.Bottom,
-                    ),
+                    ) { halfHeight -> halfHeight / 2 },
                     exit = fadeOut(
                         animationSpec = tween(CHROME_ANIMATION_MS),
-                    ) + shrinkVertically(
+                    ) + slideOutVertically(
                         animationSpec = tween(CHROME_ANIMATION_MS, easing = FastOutSlowInEasing),
-                        shrinkTowards = Alignment.Bottom,
-                    ),
+                    ) { halfHeight -> halfHeight / 2 },
                 ) {
                     bottomBar()
                 }
@@ -447,11 +469,11 @@ private fun BottomChrome(
         // contributes nothing, which is exactly what releases the space while
         // the piece itself is still on screen.
         //
-        // Both heights animate while a piece arrives, so a screen that is being
-        // returned to (the tab host behind a popped playback screen) grows its
-        // area smoothly, while a screen that is being opened over the chrome is
-        // laid out at its final size on its first frame — the chrome's own
-        // height is already excluded the moment the destination changes.
+        // The entered pieces are measured at their final size immediately
+        // because their animations only translate/fade them, so the reservation
+        // is stable for the whole animation. The content above (retained tabs and
+        // the destination inside the NavHost) is therefore re-laid out once, on
+        // the route change, instead of on every animation frame.
         val reservedHeight =
             (if (showMiniPlayer) miniPlayerPlaceable.height else 0) +
                 (if (showBottomBar) bottomBarPlaceable.height else 0)
@@ -568,12 +590,16 @@ private fun DestinationSurface(content: @Composable () -> Unit) {
  * cross-fade. Both start on the first frame, so a tap always has an immediate
  * response.
  */
-private fun navigationEnter(initialOffsetX: (Int) -> Int): EnterTransition =
+private fun navigationEnter(
+    initialOffsetX: (Int) -> Int,
+    slideMillis: Int = NAVIGATION_SLIDE_MS,
+    fadeMillis: Int = NAVIGATION_FADE_IN_MS,
+): EnterTransition =
     slideInHorizontally(
-        animationSpec = tween(NAVIGATION_SLIDE_MS, easing = FastOutSlowInEasing),
+        animationSpec = tween(slideMillis, easing = FastOutSlowInEasing),
         initialOffsetX = initialOffsetX,
     ) + fadeIn(
-        animationSpec = tween(NAVIGATION_FADE_IN_MS, easing = LinearOutSlowInEasing),
+        animationSpec = tween(fadeMillis, easing = LinearOutSlowInEasing),
     )
 
 /**
@@ -583,15 +609,19 @@ private fun navigationEnter(initialOffsetX: (Int) -> Int): EnterTransition =
  * cannot take a screen off the display on its own — the fade is what removes it,
  * and it has finished by the time the arriving screen has settled.
  */
-private fun navigationExit(targetOffsetX: (Int) -> Int): ExitTransition =
+private fun navigationExit(
+    targetOffsetX: (Int) -> Int,
+    slideMillis: Int = NAVIGATION_SLIDE_MS,
+    fadeMillis: Int = NAVIGATION_FADE_OUT_MS,
+): ExitTransition =
     slideOutHorizontally(
-        animationSpec = tween(NAVIGATION_SLIDE_MS, easing = FastOutSlowInEasing),
+        animationSpec = tween(slideMillis, easing = FastOutSlowInEasing),
         targetOffsetX = targetOffsetX,
     ) + fadeOut(
-        animationSpec = tween(NAVIGATION_FADE_OUT_MS, easing = FastOutLinearInEasing),
+        animationSpec = tween(fadeMillis, easing = FastOutLinearInEasing),
     )
 
-/** Duration of the horizontal screen slide used for push and pop navigation. */
+/** Duration of the horizontal screen slide used for push navigation. */
 private const val NAVIGATION_SLIDE_MS = 300
 
 /** Fade of the arriving screen, shorter than its slide so it settles early. */
@@ -601,12 +631,25 @@ private const val NAVIGATION_FADE_IN_MS = 200
 private const val NAVIGATION_FADE_OUT_MS = 160
 
 /**
+ * Pop transition durations.
+ *
+ * Back reveals a full library screen under the playback screen, and every frame
+ * of the transition draws both. The motion is deliberately shorter than push so
+ * the double draw lasts fewer frames while the movement still reads as the same
+ * shared axis.
+ */
+private const val POP_SLIDE_MS = 220
+private const val POP_FADE_IN_MS = 160
+private const val POP_FADE_OUT_MS = 140
+
+/**
  * Duration of the bottom chrome's own come-and-go animation.
  *
- * Shorter than [NAVIGATION_SLIDE_MS]: the chrome is a thin strip drawn in front
- * of the arriving screen, so it should be gone before that screen has settled.
+ * Shorter than the navigation slides: the chrome is a thin strip drawn in front
+ * of the arriving screen, so it should be in place before that screen has
+ * settled.
  */
-private const val CHROME_ANIMATION_MS = 240
+private const val CHROME_ANIMATION_MS = 200
 
 /**
  * Divisor applied to the screen width for the slide. A fifth-width travel keeps

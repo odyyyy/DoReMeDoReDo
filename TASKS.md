@@ -2465,3 +2465,76 @@ that the user can dismiss with a sideways swipe.
   only pre-existing warnings.
 - Gesture and timing behaviour were verified by code review; on-device checking of
   the swipe threshold and the 3.5 s timeout is left to the project owner.
+
+---
+
+## Task 41 — Optimize the Back transition from Now Playing
+
+**Status:** DONE  
+**Priority:** High  
+**Depends on:** Tasks 35, 38, 39
+
+### Goal
+
+Remove the stutter when leaving the track playback screen with Back. Keep the
+shared-axis motion but stop paying composition, layout and re-draw work on every
+animation frame.
+
+### Root cause
+
+1. Returning from a playback screen re-showed the Mini Player and navigation bar
+   with `expandVertically`. The `BottomChrome` slot derived its reserved height
+   from the animating child, so the Scaffold content padding shrank continuously
+   for the whole 240 ms. Every padding change recomposes the Scaffold content and
+   re-measures the retained tab host (all three tabs), while the still-visible Now
+   Playing destination is re-laid out and drawn too. The animation therefore cost
+   composition, full-screen layout and a double draw on every frame instead of
+   only the double draw.
+2. Pop used the same 300 ms clock as push, so both full-screen surfaces were drawn
+   for the whole duration. Back is the direction that reveals a heavy list, and it
+   does not need the longer push timing.
+3. The outgoing playback screen is a full-screen surface, so every transition
+   frame composites it over the list being revealed. Keeping that window as short
+   as the motion allows is the only way to reduce the unavoidable part.
+
+### Changes
+
+- [x] The Mini Player and bottom bar now enter and leave with fade + vertical
+      slide, never with a height animation. Their measured size (and therefore
+      the Scaffold's content padding) is fixed by the destination, so the content
+      above is composed and laid out once on the route change rather than on
+      every animation frame.
+- [x] Added dedicated pop durations (`POP_SLIDE_MS = 220`,
+      `POP_FADE_IN_MS = 160`, `POP_FADE_OUT_MS = 140`) and passed them through
+      `navigationEnter` / `navigationExit`. Push keeps its existing timing.
+- [x] The tab host shift uses `POP_SLIDE_MS` when returning home and keeps
+      `NAVIGATION_SLIDE_MS` for pushes.
+- [x] The tab host shift stays a draw-phase read (`State` created by
+      `animateFloatAsState`, `.value` read inside `graphicsLayer`), so the
+      shared-axis movement never adds composition work.
+- [x] Reduced `CHROME_ANIMATION_MS` from 240 to 200 so the returning strip is in
+      place before the shorter pop finishes.
+
+### Trade-off
+
+- The chrome reservation now changes in a single frame when the destination
+  changes, instead of growing smoothly over the animation. That one relayout is
+  hidden under the leaving playback screen and is far cheaper than re-laying out
+  the list and the outgoing screen on every frame. The chrome still fades/slides
+  into place.
+
+### Validation performed
+
+- `./gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebug`
+  -> BUILD SUCCESSFUL, 142 unit tests, 0 failures.
+- No emulator or device run was performed, per the instruction for this change;
+  the improvement is based on the removed per-frame work (whole-screen
+  recomposition, repeated tab-host measurement, continuous content relayout and
+  a shorter double-draw window) rather than a new frame trace.
+
+### Known limitation
+
+- The arriving Tracks tab still has one unavoidable first frame in which its
+  previously unplaced retained composition is placed and recorded, and the
+  outgoing Now Playing surface is still drawn until the pop ends. A frame-level
+  before/after measurement on a physical device remains the recommended check.
