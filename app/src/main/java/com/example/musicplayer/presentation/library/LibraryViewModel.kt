@@ -3,6 +3,7 @@ package com.example.musicplayer.presentation.library
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.data.scanner.ScanOutcome
 import com.example.musicplayer.data.scanner.ScanResult
 import com.example.musicplayer.data.scanner.ScanState
@@ -53,6 +54,7 @@ class LibraryViewModel @Inject constructor(
     private val getAlbumsUseCase: GetAlbumsUseCase,
     private val playerController: PlayerController,
     private val settingsRepository: SettingsRepository,
+    private val userMessages: UserMessageBus,
 ) : ViewModel() {
 
     val isVolumeNormalizationEnabled: StateFlow<Boolean> = settingsRepository.isVolumeNormalizationEnabled
@@ -366,7 +368,14 @@ class LibraryViewModel @Inject constructor(
         return current.scanResult
     }
 
-    private fun startScan(folder: SelectedFolder) {
+    /**
+     * Runs a scan of [folder].
+     *
+     * @param announceResult whether the outcome is posted as a transient popup.
+     *   Only user-initiated rescans announce, so the automatic first scan and the
+     *   silent artwork repair do not interrupt the first run with a popup.
+     */
+    private fun startScan(folder: SelectedFolder, announceResult: Boolean = false) {
         // Launched on viewModelScope (not inside the state collector) so a
         // running scan survives further folder/state re-emissions.
         viewModelScope.launch {
@@ -380,10 +389,36 @@ class LibraryViewModel @Inject constructor(
                     if (outcome.state is ScanState.Completed) {
                         refreshQueueArtwork()
                     }
+                    if (announceResult) announceScanResult(outcome.state)
                 }
 
                 ScanOutcome.Skipped -> Unit
             }
+        }
+    }
+
+    /** Posts a user-facing result for a manual rescan. */
+    private fun announceScanResult(state: ScanState) {
+        when (state) {
+            is ScanState.Completed -> {
+                val persistence = state.persistence
+                val changes = buildList {
+                    if (persistence.added > 0) add("${persistence.added} added")
+                    if (persistence.updated > 0) add("${persistence.updated} updated")
+                    if (persistence.removed > 0) add("${persistence.removed} removed")
+                }
+                userMessages.showSuccess(
+                    if (changes.isEmpty()) {
+                        "Library is up to date"
+                    } else {
+                        "Library updated: ${changes.joinToString(", ")}"
+                    },
+                )
+            }
+
+            is ScanState.Failed -> userMessages.showError("Scan failed: ${state.message}")
+            // Scanning/Idle cannot be produced by a finished scan.
+            is ScanState.Scanning, ScanState.Idle -> Unit
         }
     }
 
@@ -409,7 +444,10 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = LibraryUiState.Loading
             val success = setSelectedFolderUseCase(uri)
-            if (!success) {
+            if (success) {
+                userMessages.showSuccess("Music folder updated")
+            } else {
+                userMessages.showError("Couldn't access the selected folder")
                 _uiState.value = LibraryUiState.FolderAccessRevoked(
                     folderUri = uri.toString(),
                     displayName = uri.lastPathSegment ?: "Selected Folder",
@@ -422,7 +460,7 @@ class LibraryViewModel @Inject constructor(
     /** Manual Rescan action: starts a fresh scan of the selected folder. */
     fun rescanCurrentFolder() {
         val folder = (_uiState.value as? LibraryUiState.Ready)?.folder ?: return
-        startScan(folder)
+        startScan(folder, announceResult = true)
     }
 
     fun onClearFolder() {

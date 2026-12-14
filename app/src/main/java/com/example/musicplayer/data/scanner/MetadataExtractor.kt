@@ -705,9 +705,32 @@ internal fun cueDurationMs(
     val myIndex = all.indexOfFirst { it.uri == file.uri }
     if (myIndex < 0 || all.size < 2) return fileDurationMs.coerceAtLeast(0)
 
-    val nextStart = if (myIndex + 1 < all.size) all[myIndex + 1].cueStartOffsetMs else null
-    val start = file.cueStartOffsetMs.coerceAtLeast(0L).coerceAtMost(fileDurationMs)
-    val end = nextStart ?: fileDurationMs
+    return cueTrackDurationMs(
+        startOffsetMs = file.cueStartOffsetMs,
+        nextStartOffsetMs = all.getOrNull(myIndex + 1)?.cueStartOffsetMs,
+        fileDurationMs = fileDurationMs,
+    )
+}
+
+/**
+ * Duration of one cue track from its own start, the next track's start, and the
+ * container's duration.
+ *
+ * Every split track is the gap between consecutive cue start offsets; only the
+ * last one needs the container duration. The start must never be clamped to
+ * [fileDurationMs]: when the retriever cannot report a container duration
+ * (`0`), clamping would collapse every start to `0` and report each track as
+ * running from the beginning of the file (so, for example, the second track
+ * would show the cumulative time of the first two tracks instead of its own
+ * length). A negative gap from a corrupt sheet resolves to `0`.
+ */
+internal fun cueTrackDurationMs(
+    startOffsetMs: Long,
+    nextStartOffsetMs: Long?,
+    fileDurationMs: Long,
+): Long {
+    val start = startOffsetMs.coerceAtLeast(0L)
+    val end = nextStartOffsetMs ?: fileDurationMs
     return (end - start).coerceAtLeast(0L)
 }
 

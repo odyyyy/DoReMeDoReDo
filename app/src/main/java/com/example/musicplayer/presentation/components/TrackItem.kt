@@ -1,7 +1,12 @@
 package com.example.musicplayer.presentation.components
 
 /**
- * Formats milliseconds as `m:ss` (or `h:mm:ss`), `--:--` when unknown.
+ * Formats milliseconds as `m:ss` (or `h:mm:ss`), truncating to whole seconds.
+ *
+ * A missing or zero duration renders as `0:00`, matching how the seek bar shows
+ * an unknown length. Truncating (rather than rounding) keeps the elapsed and
+ * total labels consistent: the clock reads `m:ss` only once that second has
+ * fully elapsed.
  *
  * Kept as a plain function so list projections can precompute their duration
  * labels off the main thread (`toTrackRowUi`) instead of formatting inside the

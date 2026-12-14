@@ -515,10 +515,16 @@ private fun SeekBar(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Whole seconds keep the label's arguments unchanged between
-            // position updates, so Compose skips it and no string is formatted
-            // more often than the clock actually changes.
-            ElapsedTime(seconds = positionForFraction(fraction, durationMs) / 1_000L)
+            // Read the elapsed value straight from the reported position instead
+            // of reconstructing it from the seek-bar fraction: the fraction is a
+            // Float rounded for the thumb, so recovering milliseconds from it
+            // can land one millisecond on the wrong side of a second boundary,
+            // and an unknown duration would zero the label even when the
+            // position is known. Whole seconds keep the label's arguments
+            // unchanged between position updates, so Compose skips it and no
+            // string is formatted more often than the clock actually changes.
+            val elapsedMs = scrubbedMs ?: current?.positionMs ?: 0L
+            ElapsedTime(seconds = elapsedMs / 1_000L)
 
             val totalLabel = remember(durationMs) { formatDuration(durationMs) }
 

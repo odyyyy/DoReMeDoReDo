@@ -12,6 +12,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -323,7 +324,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     /**
-     * Exposes the read-only shuffle-order command to the app's controller.
+     * Exposes the read-only shuffle-order command to the app's controller and
+     * the one shuffle mutation a `MediaController` cannot perform itself.
      *
      * Media3 keeps the shuffle traversal order private on the
      * `androidx.media3.common.Player` surface exposed through a [MediaSession],
@@ -331,6 +333,11 @@ class PlaybackService : MediaSessionService() {
      * with a projection of `ExoPlayer.shuffleOrder`. The controller only reads
      * it to render the Queue in the order shuffle will play; nothing about the
      * player or its position is changed.
+     *
+     * The second command draws a *new* random order. Media3 creates the order
+     * once per playlist, so without it every later toggle of shuffle mode would
+     * replay the same order (and the same first track) for the whole life of the
+     * queue.
      */
     private inner class PlaybackSessionCallback : MediaSession.Callback {
 
@@ -341,6 +348,7 @@ class PlaybackService : MediaSessionService() {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                 .buildUpon()
                 .add(PlaybackSessionCommands.getShuffleOrder)
+                .add(PlaybackSessionCommands.regenerateShuffleOrder)
                 .build()
             // Build from the session and the controller info so its activity
             // (notification tap target) and other connection defaults are
@@ -355,22 +363,52 @@ class PlaybackService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
             customCommand: SessionCommand,
             args: Bundle,
-        ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction != PlaybackSessionCommands.ACTION_GET_SHUFFLE_ORDER) {
-                return Futures.immediateFuture(
+        ): ListenableFuture<SessionResult> =
+            when (customCommand.customAction) {
+                PlaybackSessionCommands.ACTION_GET_SHUFFLE_ORDER -> {
+                    val extras = Bundle().apply {
+                        putIntArray(
+                            PlaybackSessionCommands.EXTRA_SHUFFLE_ORDER,
+                            currentShuffleOrder(),
+                        )
+                    }
+                    Futures.immediateFuture(
+                        SessionResult(SessionResult.RESULT_SUCCESS, extras),
+                    )
+                }
+
+                PlaybackSessionCommands.ACTION_REGENERATE_SHUFFLE_ORDER ->
+                    Futures.immediateFuture(
+                        SessionResult(
+                            if (regenerateShuffleOrder()) {
+                                SessionResult.RESULT_SUCCESS
+                            } else {
+                                SessionResult.RESULT_ERROR_INVALID_STATE
+                            },
+                        ),
+                    )
+
+                else -> Futures.immediateFuture(
                     SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED),
                 )
             }
 
-            val extras = Bundle().apply {
-                putIntArray(
-                    PlaybackSessionCommands.EXTRA_SHUFFLE_ORDER,
-                    currentShuffleOrder(),
-                )
-            }
-            return Futures.immediateFuture(
-                SessionResult(SessionResult.RESULT_SUCCESS, extras),
-            )
+        /**
+         * Replaces the player's shuffle order with a freshly randomised one.
+         *
+         * `setShuffleOrder` keeps the current item and its position, so the track
+         * being played is never interrupted; only the traversal of the remaining
+         * items changes. It also publishes a timeline change, which is what makes
+         * both the controller's Next/Previous and the Queue projection pick the
+         * new order up.
+         */
+        private fun regenerateShuffleOrder(): Boolean {
+            val player = mediaSession?.player as? ExoPlayer ?: return false
+            val count = player.mediaItemCount
+            if (count == 0) return false
+            return runCatching {
+                player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(count))
+            }.isSuccess
         }
     }
 

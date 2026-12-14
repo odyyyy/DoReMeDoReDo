@@ -1130,6 +1130,8 @@ DONE: fix low fps performance when scrolling through the track list quickly on t
 
 DONE: fix shuffle not reshuffling - the first track of the queue always stayed the same. Media3 builds the shuffle order once, when the playlist is set, and keeps it while shuffle mode is toggled, so turning shuffle off and on again replayed the same "random" order for the whole life of the queue. Enabling shuffle now asks the service for a freshly randomised order through a new `REGENERATE_SHUFFLE_ORDER` session command (`ExoPlayer.setShuffleOrder`), which keeps the current track and position untouched and publishes a timeline change so Next/Previous and the Queue projection both follow the new order. The controller only applies the response of the newest shuffle-order request, so a slow reply to the earlier read cannot overwrite the fresh order. Verified on `Medium_Phone_API_37.0` (API 37): three consecutive enables produced three different orders, and Next played the item predicted by the new projection; a new instrumented regression test (`reenablingShuffle_drawsANewOrderEachTime`) was added.
 
+DONE: fix track times (seconds) - audited every "seconds" computation and found one real bug in cue-sheet splits. `cueDurationMs` clamped each track's start offset to the container duration, so when `MediaMetadataRetriever` reported no duration (`0`) every split start collapsed to `0`; the second track then showed the cumulative time of the first two tracks instead of its own length, and only the last track was correct. The math is now a pure `cueTrackDurationMs(startOffsetMs, nextStartOffsetMs, fileDurationMs)` (used by `cueDurationMs`) that never clamps the start, treats a missing next start as the container end, and maps a corrupt negative gap to `0`; it is covered by a new `CueDurationTest` (7 cases: middle/last track, unknown container duration, negative and corrupt offsets). Also fixed the Now Playing elapsed label to read `current.positionMs` directly instead of reconstructing milliseconds from the Float seek-bar fraction, which could sit 1 ms on the wrong side of a second boundary (and showed `0:00` for an unknown duration even when the position was known). The rest of the time math was verified correct: all values are milliseconds, labels truncate to whole seconds consistently, and the seek-bar fraction round-trips within ±1 ms. The `formatDuration` KDoc was corrected to document truncation and `0:00` for unknown lengths (the old text still claimed `--:--`). Validated with `testDebugUnitTest` (142 tests, 0 failures) and `assembleDebug`.
+
 ## Can be improved
 - Crossfade	Плавное затухание одного трека и начало другого
 - ReplayGain	Автоматическое выравнивание громкости композиций
@@ -2386,3 +2388,80 @@ from it should animate instead of cutting to the previous screen.
 - `./gradlew :app:assembleDebug :app:testDebugUnitTest` -> BUILD SUCCESSFUL
   (all existing unit tests pass, `compileDebugKotlin` re-run from scratch).
 - Durations and easing are a judgement call and are left to the project owner.
+
+---
+
+## Task 40 — Transient action feedback ("toast")
+
+**Status:** DONE  
+**Priority:** Medium  
+**Depends on:** Tasks 11, 14
+
+### Goal
+
+Actions performed away from a status area — queue edits, folder changes, rescans
+— should confirm success or report failure in one consistent, short-lived popup
+that the user can dismiss with a sideways swipe.
+
+### Work
+
+- [x] Added `core/messages/UserMessage.kt`: a `UserMessage(text, kind)` value and
+      an app-wide `@Singleton UserMessageBus` with `showSuccess` / `showError`.
+      It is a hot `SharedFlow` (`replay = 0`, buffer 8, `DROP_OLDEST`), so a burst
+      of quick taps cannot block the caller and feedback emitted while the UI is
+      not composed is dropped instead of replayed later.
+- [x] Added `presentation/components/UserMessageHost.kt`: one `Surface` card with
+      a check/error icon and matching container colour. It appears and leaves
+      with a small slide + fade, auto-dismisses after 3.5 s, and can be swiped
+      away in either direction via `SwipeToDismissBox` (Material3 1.4 `onDismiss`
+      overload, not the deprecated `confirmValueChange` one). A new message
+      replaces the visible one and restarts the timer, so the latest action always
+      wins over a backlog. The card is announced by screen readers through a
+      polite live region.
+- [x] Mounted the host once, as the root `Scaffold`'s `snackbarHost` in
+      `AppNavigation`. The slot sits above the bottom chrome, so the popup never
+      covers the Mini Player or the tabs. `MainActivity` injects the bus and passes
+      it down; `AppNavigation` gained a required `userMessages` parameter.
+- [x] `PlayerController` now takes the bus and reports the outcome of
+      `addToQueue`, `playNext` and `removeQueueItem`, including commands queued
+      while the service is still connecting: `PendingCommand` carries the two
+      optional strings and `flushPendingCommands` emits them after the replay.
+      The command path itself is unchanged — the message is emitted only after
+      `runCatching { … }` resolves, so a failure still logs and sets
+      `playbackError` as before.
+      Queue reordering stays silent on purpose: it is continuous, and toasting
+      every move would be noise.
+- [x] `LibraryViewModel` reports the result of a selected folder ("Music folder
+      updated" / "Couldn't access the selected folder") and of a manual rescan
+      ("Library is up to date" or "Library updated: n added, n updated, n
+      removed", or "Scan failed: …"). The automatic first scan and the artwork
+      repair pass stay silent so startup does not greet the user with a toast.
+- [x] Updated both instrumented tests that construct `PlayerController` directly
+      and added `UserMessageBusTest` for kind preservation and emission order.
+
+### Out of scope
+
+- Action buttons/undo in the popup, and stacking several messages at once.
+- Feedback for playback itself (play/pause/skip) — the transport controls are
+  their own feedback.
+- Localisation: the strings follow the rest of the app and stay in English.
+
+### Acceptance criteria
+
+- "Play next", "Add to queue", removing a queue item, choosing a folder and a
+  manual rescan each show a success popup; a thrown failure shows the error
+  variant instead.
+- Swiping the popup left or right removes it immediately; otherwise it disappears
+  on its own without moving the bottom chrome.
+- The popup is app-wide: the same action reports the same way from any screen.
+
+### Validation performed
+
+- `./gradlew :app:testDebugUnitTest :app:assembleDebug` -> BUILD SUCCESSFUL after
+  removing stale `app/build` intermediates (the earlier D8 "nest host" errors were
+  a corrupted incremental cache, not a source problem). 142 unit tests, 0
+  failures.
+- `:app:compileDebugKotlin` and `:app:compileDebugAndroidTestKotlin` succeed with
+  only pre-existing warnings.
+- Gesture and timing behaviour were verified by code review; on-device checking of
+  the swipe threshold and the 3.5 s timeout is left to the project owner.

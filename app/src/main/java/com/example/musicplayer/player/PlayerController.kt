@@ -13,6 +13,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.domain.model.Track
 import com.google.common.util.concurrent.ListenableFuture
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -47,6 +48,7 @@ import kotlinx.coroutines.withContext
 @Singleton
 class PlayerController @Inject constructor(
     @param:ApplicationContext private val context: Context,
+    private val userMessages: UserMessageBus,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -72,7 +74,7 @@ class PlayerController @Inject constructor(
     private var queueJob: Job? = null
 
     /** Commands that arrived before the controller connected. */
-    private val pendingCommands = mutableListOf<(MediaController) -> Unit>()
+    private val pendingCommands = mutableListOf<PendingCommand>()
 
     /** Last playback failure; kept until a new queue starts or it is dismissed. */
     var lastError: String? = null
@@ -92,6 +94,16 @@ class PlayerController @Inject constructor(
      * Queue screen in play order.
      */
     private var shuffleOrder: IntArray? = null
+
+    /**
+     * Sequence number of the newest shuffle-order request.
+     *
+     * Enabling shuffle issues one request for the order Media3 already had and a
+     * second one for the order drawn by the reshuffle command. Only the newest
+     * answer is applied, so a slow reply to the first request cannot overwrite
+     * the fresh order with the stale one.
+     */
+    private var shuffleOrderRequestId = 0
 
     /**
      * Freshly indexed artwork for tracks currently in or entering the queue.
@@ -252,15 +264,24 @@ class PlayerController @Inject constructor(
 
     /**
      * Appends [track] to the end of the queue without changing playback.
+     *
+     * Reports success or failure to the app-level popup once the command has
+     * actually run (including a command replayed after a delayed connection).
      */
-    fun addToQueue(track: Track) = withController { mediaController ->
+    fun addToQueue(track: Track) = withController(
+        successMessage = "Added \"${track.title}\" to the queue",
+        failureMessage = "Couldn't add \"${track.title}\" to the queue",
+    ) { mediaController ->
         mediaController.addMediaItem(track.toMediaItem())
     }
 
     /**
      * Inserts [track] immediately after the current item so it plays next.
      */
-    fun playNext(track: Track) = withController { mediaController ->
+    fun playNext(track: Track) = withController(
+        successMessage = "\"${track.title}\" will play next",
+        failureMessage = "Couldn't play \"${track.title}\" next",
+    ) { mediaController ->
         val index = (mediaController.currentMediaItemIndex + 1)
             .coerceIn(0, mediaController.mediaItemCount)
         mediaController.addMediaItem(index, track.toMediaItem())
@@ -282,10 +303,16 @@ class PlayerController @Inject constructor(
     /**
      * Removes the queue item at [index].
      */
-    fun removeQueueItem(index: Int) = withController { mediaController ->
-        val playlistIndex = cachedQueue.playlistIndexAt(index)
-        if (playlistIndex in 0 until mediaController.mediaItemCount) {
-            mediaController.removeMediaItem(playlistIndex)
+    fun removeQueueItem(index: Int) {
+        val title = cachedQueue.items.getOrNull(index)?.title
+        withController(
+            successMessage = title?.let { "Removed \"$it\" from the queue" },
+            failureMessage = title?.let { "Couldn't remove \"$it\" from the queue" },
+        ) { mediaController ->
+            val playlistIndex = cachedQueue.playlistIndexAt(index)
+            if (playlistIndex in 0 until mediaController.mediaItemCount) {
+                mediaController.removeMediaItem(playlistIndex)
+            }
         }
     }
 
@@ -361,14 +388,42 @@ class PlayerController @Inject constructor(
         reloadIfFailed(mediaController)
     }
 
-    /** Enables or disables Media3 shuffle mode. */
+    /**
+     * Enables or disables Media3 shuffle mode.
+     *
+     * Turning it on draws a new shuffle order. Media3 creates the order once per
+     * playlist, so without this request every later enable would replay the same
+     * order and the same first track for as long as the queue lives.
+     */
     fun setShuffleModeEnabled(enabled: Boolean) = withController { mediaController ->
+        val drawNewOrder = enabled && !mediaController.shuffleModeEnabled
         mediaController.shuffleModeEnabled = enabled
+        if (drawNewOrder) regenerateShuffleOrder(mediaController)
     }
 
-    /** Flips Media3 shuffle mode. */
+    /** Flips Media3 shuffle mode, drawing a new shuffle order when it turns on. */
     fun toggleShuffle() = withController { mediaController ->
-        mediaController.shuffleModeEnabled = !mediaController.shuffleModeEnabled
+        val enabled = !mediaController.shuffleModeEnabled
+        mediaController.shuffleModeEnabled = enabled
+        if (enabled) regenerateShuffleOrder(mediaController)
+    }
+
+    /**
+     * Asks the service to draw a new random shuffle order for the current queue.
+     *
+     * Read-only from the UI's point of view: the current item and position are
+     * preserved, and the service publishes the resulting timeline change, which
+     * refreshes both Next/Previous and the queue projection.
+     */
+    private fun regenerateShuffleOrder(mediaController: MediaController) {
+        runCatching {
+            mediaController.sendCustomCommand(
+                PlaybackSessionCommands.regenerateShuffleOrder,
+                Bundle.EMPTY,
+            )
+        }.onFailure { error ->
+            Log.e(TAG, "Could not draw a new shuffle order", error)
+        }
     }
 
     /** Applies [mode] to Media3. */
@@ -405,24 +460,37 @@ class PlayerController @Inject constructor(
         }
     }
 
-    private fun withController(command: (MediaController) -> Unit) {
+    private fun withController(
+        successMessage: String? = null,
+        failureMessage: String? = null,
+        command: (MediaController) -> Unit,
+    ) {
         val mediaController = controller
         if (mediaController != null) {
-            runCommand(mediaController, command)
+            runCommand(mediaController, successMessage, failureMessage, command)
             return
         }
 
-        pendingCommands += command
+        pendingCommands += PendingCommand(successMessage, failureMessage, command)
         connect()
     }
 
-    private fun runCommand(mediaController: MediaController, command: (MediaController) -> Unit) {
+    private fun runCommand(
+        mediaController: MediaController,
+        successMessage: String?,
+        failureMessage: String?,
+        command: (MediaController) -> Unit,
+    ) {
         scope.launch {
             if (controller !== mediaController) return@launch
             runCatching { command(mediaController) }
+                .onSuccess {
+                    successMessage?.let(userMessages::showSuccess)
+                }
                 .onFailure { error ->
                     Log.e(TAG, "Playback command failed", error)
                     lastError = "Playback command failed."
+                    failureMessage?.let(userMessages::showError)
                 }
         }
     }
@@ -430,11 +498,15 @@ class PlayerController @Inject constructor(
     private fun flushPendingCommands(mediaController: MediaController) {
         val commands = pendingCommands.toList()
         pendingCommands.clear()
-        commands.forEach { command ->
-            runCatching { command(mediaController) }
+        commands.forEach { pending ->
+            runCatching { pending.command(mediaController) }
+                .onSuccess {
+                    pending.successMessage?.let(userMessages::showSuccess)
+                }
                 .onFailure { error ->
                     Log.e(TAG, "Playback command failed", error)
                     lastError = "Playback command failed."
+                    pending.failureMessage?.let(userMessages::showError)
                 }
         }
     }
@@ -517,6 +589,7 @@ class PlayerController @Inject constructor(
 
     private fun refreshShuffleOrder(player: Player) {
         val mediaController = player as? MediaController ?: return
+        val requestId = ++shuffleOrderRequestId
         if (!player.shuffleModeEnabled) {
             shuffleOrder = null
             return
@@ -531,6 +604,7 @@ class PlayerController @Inject constructor(
 
         future.addListener(
             {
+                if (requestId != shuffleOrderRequestId) return@addListener
                 if (controller !== mediaController) return@addListener
                 if (!mediaController.shuffleModeEnabled) return@addListener
 
@@ -655,6 +729,16 @@ class PlayerController @Inject constructor(
          */
         const val SYNCHRONOUS_QUEUE_BUILD_LIMIT = 500
     }
+
+    /**
+     * A player command that arrived before the controller connected, together
+     * with the user feedback to post when it eventually runs.
+     */
+    private class PendingCommand(
+        val successMessage: String?,
+        val failureMessage: String?,
+        val command: (MediaController) -> Unit,
+    )
 
     /** How much of the cached queue projection a [publish] has to recompute. */
     private enum class QueueRefresh { None, CurrentIndex, Full }

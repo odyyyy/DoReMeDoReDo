@@ -6,6 +6,7 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.domain.model.Track
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -40,7 +41,7 @@ class PlayerControllerInstrumentedTest {
 
     @Before
     fun setUp() {
-        controller = PlayerController(context)
+        controller = PlayerController(context, UserMessageBus())
         diagScope.launch {
             controller.state.collect { Log.d("PlayerDiag", "state: $it") }
         }
@@ -389,6 +390,64 @@ class PlayerControllerInstrumentedTest {
         assertEquals(
             plain.queue.items.map { it.mediaId },
             restored.queue.items.map { it.mediaId },
+        )
+    }
+
+    /**
+     * Enabling shuffle always draws a new order.
+     *
+     * Media3 builds the shuffle order once, when the playlist is set, and keeps
+     * it while shuffle mode is toggled. Without an explicit reshuffle, turning
+     * shuffle off and on again replays the exact same "random" order (and the
+     * same first track) for as long as the queue lives, which makes shuffle look
+     * broken.
+     */
+    @Test
+    fun reenablingShuffle_drawsANewOrderEachTime() = runBlocking {
+        withTimeout(CONNECT_TIMEOUT_MS) {
+            controller.state.first { it.isConnected }
+        }
+        if (controller.state.value.shuffleModeEnabled) {
+            controller.setShuffleModeEnabled(false)
+            withTimeout(PLAYBACK_TIMEOUT_MS) {
+                controller.state.first { !it.shuffleModeEnabled }
+            }
+        }
+
+        val tracks = (1..8).map { index -> wavTrack("reshuffle$index", "R$index") }
+        controller.setQueue(tracks, startIndex = 0)
+        val plain = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { it.queue.size == 8 && it.isPlaying }
+        }
+
+        val orders = mutableListOf<List<Int>>()
+        repeat(3) {
+            controller.setShuffleModeEnabled(true)
+            val shuffled = withTimeout(PLAYBACK_TIMEOUT_MS) {
+                controller.state.first {
+                    it.shuffleModeEnabled && it.queue.playlistIndices.size == 8
+                }
+            }
+
+            // The new order is a real permutation of the playlist: every row
+            // still maps back to the item it displays.
+            shuffled.queue.playlistIndices.forEachIndexed { displayIndex, playlistIndex ->
+                assertEquals(
+                    plain.queue.items[playlistIndex].mediaId,
+                    shuffled.queue.items[displayIndex].mediaId,
+                )
+            }
+            orders += shuffled.queue.playlistIndices
+
+            controller.setShuffleModeEnabled(false)
+            withTimeout(PLAYBACK_TIMEOUT_MS) {
+                controller.state.first { !it.shuffleModeEnabled }
+            }
+        }
+
+        assertTrue(
+            "Expected a fresh shuffle order on every enable, got $orders",
+            orders.toSet().size > 1,
         )
     }
 

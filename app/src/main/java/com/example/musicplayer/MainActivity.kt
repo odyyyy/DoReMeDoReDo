@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.navigation.AppNavigation
 import com.example.musicplayer.player.PlayerController
 import com.example.musicplayer.ui.theme.DoReMeDoReDoTheme
@@ -16,6 +17,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var playerController: PlayerController
 
+    @Inject
+    lateinit var userMessageBus: UserMessageBus
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -26,7 +30,7 @@ class MainActivity : ComponentActivity() {
                 // opaque full-screen layer underneath only adds overdraw to
                 // every frame. The window background from `themes.xml` covers
                 // the very first frame before Scaffold is laid out.
-                AppNavigation()
+                AppNavigation(userMessages = userMessageBus)
             }
         }
 

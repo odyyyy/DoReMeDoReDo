@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
@@ -48,7 +49,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.presentation.album.AlbumScreen
+import com.example.musicplayer.presentation.components.UserMessageHost
 import com.example.musicplayer.presentation.library.AlbumsScreen
 import com.example.musicplayer.presentation.library.LibraryViewModel
 import com.example.musicplayer.presentation.library.TracksScreen
@@ -100,6 +103,7 @@ import com.example.musicplayer.presentation.settings.SettingsScreen
  */
 @Composable
 fun AppNavigation(
+    userMessages: UserMessageBus,
     modifier: Modifier = Modifier,
     libraryViewModel: LibraryViewModel = hiltViewModel(),
     playerViewModel: PlayerViewModel = hiltViewModel(),
@@ -194,6 +198,18 @@ fun AppNavigation(
             .imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
+        // Action feedback (queue actions, rescans, folder access) is shown once
+        // for the whole app. Scaffold places this slot above the bottom chrome,
+        // so the popup never covers the Mini Player or the tabs and stays
+        // reachable above the navigation bar.
+        snackbarHost = {
+            UserMessageHost(
+                messages = userMessages.messages,
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp),
+            )
+        },
         bottomBar = {
             // The chrome reserves its height from the destination alone, never
             // from an animation: a screen that has just become active is laid

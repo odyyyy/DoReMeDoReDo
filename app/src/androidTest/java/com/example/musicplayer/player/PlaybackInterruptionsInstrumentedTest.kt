@@ -7,6 +7,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.musicplayer.core.messages.UserMessageBus
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -39,7 +40,7 @@ class PlaybackInterruptionsInstrumentedTest {
 
     @Before
     fun setUp() {
-        controller = PlayerController(context)
+        controller = PlayerController(context, UserMessageBus())
         controller.connect()
         audioManager = context.getSystemService(AudioManager::class.java)
         notificationManager = context.getSystemService(NotificationManager::class.java)
