@@ -41,54 +41,37 @@ class MetadataExtractor @Inject constructor(
         withContext(ioDispatcher) { extractBlocking(file) { MediaMetadataRetriever() } }
 
     /**
-     * Reads metadata for every file off the main thread, in input order.
-     *
-     * A failure for one file does not stop extraction for the others.
-     *
-     * Files are read with a small bounded concurrency (see
-     * [SCAN_EXTRACTION_PARALLELISM]) because each read is dominated by
-     * `MediaMetadataRetriever` and SAF I/O rather than CPU on the caller. The
-     * concurrency is deliberately low: one worker may hold a decoded
-     * full-resolution cover while the next one is decoding its own, and a
-     * larger fan-out would multiply that peak memory for little extra
-     * throughput on shared storage.
+     * Extracts one batch at a time with a scan-wide, bounded cache for artwork
+     * shared by tracks in different batches.
      */
-    override suspend fun extractAll(files: List<DiscoveredAudioFile>): List<MetadataResult> {
-        if (files.isEmpty()) return emptyList()
+    override suspend fun extractInBatches(
+        files: List<DiscoveredAudioFile>,
+        consume: suspend (List<MetadataResult>) -> Unit,
+    ) {
+        if (files.isEmpty()) return
 
-        if (files.size == 1) {
-            return withContext(ioDispatcher) {
-                extractAllBlocking(files) { MediaMetadataRetriever() }
-            }
-        }
-
-        // One cache per batch: a folder cover or an album's embedded picture is
-        // decoded once and reused by the remaining tracks.
         val cache = ArtworkVariantCache()
         val dispatcher = ioDispatcher.limitedParallelism(
-            parallelism = minOf(SCAN_EXTRACTION_PARALLELISM, files.size),
+            minOf(SCAN_EXTRACTION_PARALLELISM, files.size),
         )
-
-        return coroutineScope {
-            // CUE split tracks carry a `#cue/<n>` fragment so each split track
-            // persists as a unique Room row. Group by the base URI (fragment
-            // stripped) so split tracks sharing one source file are extracted
-            // together and can derive each other's durations.
-            val baseUri = { file: DiscoveredAudioFile ->
-                file.uri.toString().takeIf { it.contains('#') }?.substringBefore('#') ?: file.uri.toString()
+        // Keep tracks from the same source adjacent. Retain all sibling offsets
+        // even when a long CUE album crosses a batch boundary.
+        val byUri = files.groupBy { baseUriOf(it) }
+        for (batch in byUri.values.asSequence().flatten().chunked(METADATA_BATCH_SIZE)) {
+            val results = coroutineScope {
+                batch.map { file ->
+                    val siblings = byUri.getValue(baseUriOf(file)).filter { it !== file }
+                    async(dispatcher) {
+                        extractBlocking(
+                            file = file,
+                            cueSiblings = siblings,
+                            createRetriever = { MediaMetadataRetriever() },
+                            artworkCache = cache,
+                        )
+                    }
+                }.awaitAll()
             }
-            val byUri = files.groupBy { baseUri(it) }
-            files.map { file ->
-                val siblings = (byUri[baseUri(file)] ?: emptyList()).filter { it !== file }
-                async(dispatcher) {
-                    extractBlocking(
-                        file = file,
-                        cueSiblings = siblings,
-                        createRetriever = { MediaMetadataRetriever() },
-                        artworkCache = cache,
-                    )
-                }
-            }.awaitAll()
+            consume(results)
         }
     }
 
@@ -141,7 +124,7 @@ class MetadataExtractor @Inject constructor(
         file.uri.buildUpon().fragment(null).build()
 
     /**
-     * Blocking variant of [extractAll], exposed for tests.
+     * Blocking extraction exposed for tests.
      */
     internal fun extractAllBlocking(
         files: List<DiscoveredAudioFile>,

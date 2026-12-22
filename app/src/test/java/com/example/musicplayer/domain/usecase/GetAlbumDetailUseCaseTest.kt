@@ -97,17 +97,24 @@ class GetAlbumDetailUseCaseTest {
     @Test
     fun `GetAlbumDetailUseCase resolves a fallback album key`() = runTest {
         val entities = listOf(
-            trackEntity("uri://1", "Track 1", artist = "Artist A", album = "Album A"),
-            trackEntity("uri://2", "Track 2", artist = "Artist A", album = "Album A"),
+            trackEntity("uri://1", "Track 1", artist = " Artist A ", album = "ALBUM A", trackNumber = 2),
+            trackEntity("uri://2", "Track 2", artist = "artist a", album = "Album A", albumId = " ", trackNumber = 1)
+                .copy(artworkUri = "file:///album.jpg"),
             trackEntity("uri://3", "Track 3", artist = "Artist B", album = "Album A"),
+            trackEntity("uri://4", "Track 4", artist = "Artist A", album = "Album A", albumId = "tagged"),
         )
-        val useCase = GetAlbumDetailUseCase(GetTracksUseCase(FakeTrackRepository(entities)))
+        val repository = object : TrackRepository by FakeTrackRepository(entities) {
+            override fun observeAll(): Flow<List<TrackEntity>> = error("Fallback must not observe the full library")
+        }
+        val useCase = GetAlbumDetailUseCase(GetTracksUseCase(repository))
 
         val detail = useCase("album a|artist a").first()
 
         assertNotNull(detail)
         assertEquals("album a|artist a", detail!!.album.id)
-        assertEquals(listOf("uri://1", "uri://2"), detail.tracks.map { it.uri })
+        assertEquals("ALBUM A", detail.album.title)
+        assertEquals("file:///album.jpg", detail.album.artworkUri)
+        assertEquals(listOf("uri://2", "uri://1"), detail.tracks.map { it.uri })
     }
 
     @Test

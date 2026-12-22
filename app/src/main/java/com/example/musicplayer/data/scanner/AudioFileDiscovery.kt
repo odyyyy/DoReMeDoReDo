@@ -14,7 +14,7 @@ interface AudioFileDiscovery {
      * Traverses the folder tree of [folderUri] for supported audio files.
      *
      * @return A [ScanResult.Success] containing discovered audio files, or
-     *   [ScanResult.Failure] when the folder cannot be read at all.
+     *   [ScanResult.Failure] when discovery cannot verify the whole tree.
      */
     suspend fun scanFolder(folderUri: Uri): ScanResult
 }

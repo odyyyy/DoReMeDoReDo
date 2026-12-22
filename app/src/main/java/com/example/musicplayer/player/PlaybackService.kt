@@ -152,9 +152,18 @@ class PlaybackService : MediaSessionService() {
             .setCallback(PlaybackSessionCallback())
             .build()
 
-        // Runs after the session exists, so the restored item goes through the
-        // same player/session path as any other playback.
-        scope.launch { restoreLastPlaybackState(player) }
+        // Persist commands as soon as the session can accept them, even while
+        // the saved state or track lookup is pending.
+        startSavingLastPlaybackState(player)
+        scope.launch(Dispatchers.Main.immediate) {
+            restoreLastPlaybackState(
+                player = player,
+                readSavedState = { settingsRepository.lastPlaybackState.first() },
+                findTrack = { trackRepository.getByUri(it)?.toTrack() },
+                onMissingTrack = ::clearLastPlaybackState,
+                onRestoring = { lastSavedState = it },
+            )
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -183,31 +192,6 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-
-    /**
-     * Restores the track and position saved before the last exit, then starts
-     * persisting state changes.
-     *
-     * The item is only loaded, never played: the app must not start audio on its
-     * own. A saved track that is no longer in the library is dropped instead of
-     * resurrecting a dead entry. Restoring into a player that already has a
-     * queue is skipped, so a command issued during startup always wins.
-     */
-    private suspend fun restoreLastPlaybackState(player: ExoPlayer) {
-        val saved = settingsRepository.lastPlaybackState.first()
-        if (saved != null && player.mediaItemCount == 0) {
-            val track = trackRepository.getByUri(saved.trackUri)?.toTrack()
-            if (track == null) {
-                settingsRepository.setLastPlaybackState(null)
-            } else {
-                val positionMs = saved.positionFor(track.durationMs)
-                player.setMediaItem(track.toMediaItem(), positionMs)
-                player.prepare()
-                lastSavedState = LastPlaybackState(saved.trackUri, positionMs)
-            }
-        }
-        startSavingLastPlaybackState(player)
-    }
 
     /**
      * Persists the current track and position on every meaningful change and

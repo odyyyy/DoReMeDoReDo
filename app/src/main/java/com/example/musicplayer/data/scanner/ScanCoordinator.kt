@@ -12,6 +12,8 @@ import com.example.musicplayer.domain.repository.ScanStatusRepository
 import com.example.musicplayer.domain.model.TrackMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -231,62 +233,59 @@ class ScanCoordinator @Inject constructor(
                 file.cueArtist != null
         }
 
-        val results = if (needsExtraction.isEmpty()) {
-            emptyList()
-        } else {
-            metadataExtraction.extractAll(needsExtraction)
-        }
-
         val now = System.currentTimeMillis()
-        val rowsToWrite = ArrayList<TrackEntity>(results.size)
+        val rowsToWrite = ArrayList<TrackEntity>(needsExtraction.size)
+        metadataExtraction.extractInBatches(needsExtraction) { results ->
+            // Tracks that share a cover receive the same cached variant instance
+            // from MetadataExtractor. Remember its stored URI so the content hash
+            // and the file-system check are not repeated for every track.
+            val storedArtworkUris = IdentityHashMap<ByteArray, String?>()
+            suspend fun storeArtwork(bytes: ByteArray?): String? {
+                if (bytes == null) return null
+                if (storedArtworkUris.containsKey(bytes)) return storedArtworkUris[bytes]
+                return artworkStore.store(bytes).also { uri -> storedArtworkUris[bytes] = uri }
+            }
 
-        // Tracks that share a cover receive the same cached variant instance
-        // from MetadataExtractor. Remember its stored URI so the content hash
-        // and the file-system check are not repeated for every track.
-        val storedArtworkUris = IdentityHashMap<ByteArray, String?>()
-        suspend fun storeArtwork(bytes: ByteArray?): String? {
-            if (bytes == null) return null
-            if (storedArtworkUris.containsKey(bytes)) return storedArtworkUris[bytes]
-            return artworkStore.store(bytes).also { uri -> storedArtworkUris[bytes] = uri }
-        }
+            for (result in results) {
+                currentCoroutineContext().ensureActive()
+                val file = result.file
+                val existing = existingByUri[file.uri.toString()]
+                when (result) {
+                    is MetadataResult.Success -> {
+                        rowsToWrite += file.toTrackEntity(
+                            metadata = result.metadata,
+                            // Preserve first-indexed time across rescans.
+                            dateAdded = existing?.dateAdded ?: now,
+                            // Record the cover version this row was read from so a
+                            // replaced folder cover is detected on the next scan.
+                            artworkFileLastModified = file.artworkFileLastModified,
+                            // This file is being (re)read, so both artwork references
+                            // are rebuilt from the freshly extracted bytes. Re-storing
+                            // is content addressed: identical bytes keep the same URI
+                            // and a changed cover resolves to a new file, while the
+                            // stale one is dropped by the cleanup below. A small
+                            // source image yields the same bytes for both variants,
+                            // so the store writes a single file.
+                            artworkUri = storeArtwork(result.metadata.artworkBytes),
+                            fullArtworkUri = storeArtwork(result.metadata.fullArtworkBytes),
+                        )
+                        if (existing == null) added++ else updated++
+                    }
 
-        for (result in results) {
-            val file = result.file
-            val existing = existingByUri[file.uri.toString()]
-            when (result) {
-                is MetadataResult.Success -> {
-                    rowsToWrite += file.toTrackEntity(
-                        metadata = result.metadata,
-                        // Preserve first-indexed time across rescans.
-                        dateAdded = existing?.dateAdded ?: now,
-                        // Record the cover version this row was read from so a
-                        // replaced folder cover is detected on the next scan.
-                        artworkFileLastModified = file.artworkFileLastModified,
-                        // This file is being (re)read, so both artwork references
-                        // are rebuilt from the freshly extracted bytes. Re-storing
-                        // is content addressed: identical bytes keep the same URI
-                        // and a changed cover resolves to a new file, while the
-                        // stale one is dropped by the cleanup below. A small
-                        // source image yields the same bytes for both variants,
-                        // so the store writes a single file.
-                        artworkUri = storeArtwork(result.metadata.artworkBytes),
-                        fullArtworkUri = storeArtwork(result.metadata.fullArtworkBytes),
-                    )
-                    if (existing == null) added++ else updated++
-                }
-
-                is MetadataResult.Failure -> {
-                    if (existing == null) {
-                        // Show the file with fallbacks rather than hiding it.
-                        rowsToWrite += fallbackEntity(file, indexedAt = now)
-                        added++
-                    } else {
-                        // Existing row: keep the previously indexed metadata.
-                        unchanged++
+                    is MetadataResult.Failure -> {
+                        if (existing == null) {
+                            // Show the file with fallbacks rather than hiding it.
+                            rowsToWrite += fallbackEntity(file, indexedAt = now)
+                            added++
+                        } else {
+                            // Existing row: keep the previously indexed metadata.
+                            unchanged++
+                        }
                     }
                 }
             }
         }
+        currentCoroutineContext().ensureActive()
 
         val unchangedStamps = discovered.size - needsExtraction.size
         unchanged += unchangedStamps

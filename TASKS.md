@@ -2538,3 +2538,41 @@ animation frame.
   previously unplaced retained composition is placed and recorded, and the
   outgoing Now Playing surface is still drawn until the pop ends. A frame-level
   before/after measurement on a physical device remains the recommended check.
+
+## Performance P01 · Folder selection
+
+**P01 implemented · runtime validation pending (2026-12-22).** SetSelectedFolderUseCase runs name lookup, grant, save and verification on the injected IO dispatcher. A mutex orders picks and clears within the use case. Added an Android regression test for resolver threading and inaccessible-folder fallback.
+
+Debug assembly, unit tests and Android test assembly passed. Lint failed on an unrelated session result code in PlaybackService.kt:392 (1 error, 27 warnings, 1 hint). No connected target was available. Run the new test, trace slow-provider loading and repeated picks, and verify persisted access after reopening before claiming a measured gain.
+
+## Performance P04 · Saved playback restore
+
+**P04 implemented.** The service registers persistence listeners before loading saved playback. Restore checks for an empty, unchanged playlist after each lookup, so a newer queue or a playlist cleared during startup takes precedence. The new Android tests cover both races, paused restore and missing-track cleanup.
+
+Debug assembly, unit tests and Android test assembly passed. Lint still reports the existing WrongConstant error for the unsupported session command result in PlaybackService.kt. No connected Android target was available for instrumentation or tracing. Runtime validation still needs to confirm that the selected queue prepares and persists during an intentionally delayed lookup.
+
+## Performance P05 · Incomplete library scans
+
+**P05 implemented and tested.** Incomplete SAF discovery now returns Failure for nested query errors, missing cursors, provider loading or error flags, unidentifiable documents, and the depth cutoff. The ID-only fallback uses direct queries so provider failures remain visible. Unreadable CUE sheets also abort discovery because they can define indexed track IDs. Optional metadata handling remains in the existing pipeline.
+
+Debug assembly, unit tests and Android test assembly passed. On the API 37 emulator, all 30 focused Android tests passed across ScanCoordinatorTest, SetSelectedFolderUseCaseTest and RestoreLastPlaybackStateTest. The scan tests confirmed that incomplete attempts leave rows, artwork and the completion marker intact, and that a complete retry removes the missing row without re-reading unchanged metadata. Lint still reports the existing WrongConstant error in PlaybackService.kt. Provider-specific behavior and performance on large libraries have not been profiled.
+
+## Performance P02 · Import artwork memory
+
+**P02 implemented and tested.** The metadata extractor sends batches of up to 16 results, ordered by source URI, and keeps one bounded artwork cache for the scan. CUE siblings retain their full offset context across batch boundaries. The coordinator stores both artwork variants per batch, releases the byte arrays, and defers Room writes and deletion until extraction finishes. Cancelled imports can leave reusable artwork files for the next successful scan to clean up.
+
+Debug and Android test builds and unit tests passed. All 31 focused scanner and metadata tests passed on the API 37 emulator, including CUE durations across a batch boundary and cancellation before reconciliation. Lint still reports the existing WrongConstant error in PlaybackService.kt. The result count and cache size are bounded in code. The planned 1k and 10k unique-cover heap and GC comparisons have yet to run.
+
+## Album and queue opening performance
+
+P11 is implemented. The fallback album query returns only tracks with missing IDs. Kotlin resolves the existing normalized album/artist key before converting matching rows, and the album view model prepares rows and duration off Main. Album order and cover selection follow the existing rules.
+
+The queue screen uses the controller's current snapshot immediately and starts its first layout at the current queue item. A queue that arrives after navigation still positions itself once. This addresses opening the queue, a separate path from the P08 playlist projection work.
+
+Debug assembly, unit tests, Android test assembly and whitespace checks passed. All 23 focused DAO, queue opening and player controller tests passed on the API 37 emulator. Lint still reports the existing WrongConstant error in PlaybackService.kt. Tap-to-content latency has not been measured.
+
+## Album and queue opening follow-up
+
+Retained tabs now measure only the visible selected tab. Navigation changes the content height, so measuring every visited tab repeated layout work for hidden library lists while the detail screen was opening. Hidden compositions retain their state and use fresh constraints when revealed.
+
+Debug assembly and unit tests passed. The focused retained-layout and queue-opening Android tests passed on the API 37 emulator. They verify zero hidden-tab measurements during resizing, correct constraints on reveal, and initial queue positioning. The initial multi-target instrumentation attempt encountered a booting target and was stopped, then rerun successfully on the emulator. Lint still reports the existing WrongConstant error in PlaybackService.kt. End-to-end opening latency remains unmeasured.

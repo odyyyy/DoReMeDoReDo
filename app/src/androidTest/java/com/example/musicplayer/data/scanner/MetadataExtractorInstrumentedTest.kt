@@ -119,7 +119,7 @@ class MetadataExtractorInstrumentedTest {
     }
 
     @Test
-    fun extractAll_continuesAfterMissingFile() = runBlocking {
+    fun extractInBatches_continuesAfterMissingFile() = runBlocking {
         val goodFile = createWavFile("good.wav").toDiscoveredAudioFile()
         val missingFile = DiscoveredAudioFile(
             uri = Uri.fromFile(File(context.cacheDir, "missing-${System.nanoTime()}.mp3")),
@@ -130,11 +130,38 @@ class MetadataExtractorInstrumentedTest {
             parentFolderUri = Uri.fromFile(context.cacheDir),
         )
 
-        val results = extractor.extractAll(listOf(goodFile, missingFile))
+        val results = mutableListOf<MetadataResult>()
+        extractor.extractInBatches(listOf(goodFile, missingFile)) { results.addAll(it) }
 
         assertEquals(2, results.size)
         assertTrue("Expected first file to succeed but was ${results[0]}", results[0] is MetadataResult.Success)
         assertTrue("Expected missing file to fail but was ${results[1]}", results[1] is MetadataResult.Failure)
+    }
+
+    @Test
+    fun extractInBatches_boundsResultsAndPreservesCueDurationsAcrossBoundary() = runBlocking {
+        val source = createWavFile("batched-cue.wav").toDiscoveredAudioFile()
+        val tracks = List(METADATA_BATCH_SIZE + 1) { index ->
+            source.copy(
+                uri = source.uri.buildUpon().fragment("cue/${index + 1}").build(),
+                cueTrackNumber = index + 1,
+                cueTitle = "Track ${index + 1}",
+                cueStartOffsetMs = index * 25L,
+            )
+        }
+        val sizes = mutableListOf<Int>()
+        val durations = mutableListOf<Long>()
+
+        extractor.extractInBatches(tracks) { batch ->
+            sizes += batch.size
+            for (result in batch) {
+                durations += (result as MetadataResult.Success).metadata.durationMs
+            }
+        }
+
+        assertEquals(listOf(METADATA_BATCH_SIZE, 1), sizes)
+        assertEquals(List(METADATA_BATCH_SIZE) { 25L }, durations.dropLast(1))
+        assertEquals(1_000L - METADATA_BATCH_SIZE * 25L, durations.last())
     }
 
     private fun File.toDiscoveredAudioFile(mimeType: String = "audio/wav") = DiscoveredAudioFile(

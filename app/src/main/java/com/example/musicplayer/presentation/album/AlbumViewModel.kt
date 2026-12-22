@@ -10,9 +10,11 @@ import com.example.musicplayer.presentation.components.toTrackRowUi
 import com.example.musicplayer.presentation.library.PlaybackHighlight
 import com.example.musicplayer.player.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
@@ -42,13 +44,12 @@ class AlbumViewModel @Inject constructor(
                 AlbumUiState.Ready(
                     album = detail.album,
                     tracks = detail.tracks,
-                    // Built here (the flow runs on Dispatchers.Default) instead of
-                    // during the row composition.
                     rows = detail.tracks.map { it.toTrackRowUi() },
                     totalDurationMs = detail.tracks.sumOf { it.durationMs },
                 )
             }
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),

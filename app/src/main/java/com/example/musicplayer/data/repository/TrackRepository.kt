@@ -26,6 +26,9 @@ interface TrackRepository {
      */
     fun observeByAlbumId(albumId: String): Flow<List<TrackEntity>>
 
+    /** Observes candidates for the album/artist fallback key. */
+    fun observeWithoutAlbumId(): Flow<List<TrackEntity>>
+
     /**
      * Returns tracks that belong to [folderUri].
      */

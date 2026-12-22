@@ -31,7 +31,7 @@ class QueueViewModel @Inject constructor(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = PlaybackQueue(),
+            initialValue = playerController.state.value.queue,
         )
 
     /** True while the player is actively playing the current queue item. */
@@ -41,7 +41,7 @@ class QueueViewModel @Inject constructor(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = false,
+            initialValue = playerController.state.value.isPlaying,
         )
 
     /**
@@ -55,7 +55,7 @@ class QueueViewModel @Inject constructor(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = false,
+            initialValue = playerController.state.value.shuffleModeEnabled,
         )
 
     /** Jumps playback to the queue item at [index]. */

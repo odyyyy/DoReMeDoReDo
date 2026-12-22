@@ -1,7 +1,7 @@
 package com.example.musicplayer.data.scanner
 
 /**
- * Bounded LRU cache of decoded artwork variants used within one metadata batch.
+ * Bounded LRU cache of decoded artwork variants shared across batches within one scan.
  *
  * Album tracks commonly embed the same cover picture, and every track in a
  * folder commonly resolves to the same `cover.jpg`. Decoding that source and

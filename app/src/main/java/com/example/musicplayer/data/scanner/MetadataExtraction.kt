@@ -2,6 +2,9 @@ package com.example.musicplayer.data.scanner
 
 import com.example.musicplayer.domain.model.DiscoveredAudioFile
 
+/** Limits the results and encoded artwork held outside the scan cache. */
+internal const val METADATA_BATCH_SIZE = 16
+
 /**
  * Reads metadata for discovered audio files.
  *
@@ -11,9 +14,12 @@ import com.example.musicplayer.domain.model.DiscoveredAudioFile
 interface MetadataExtraction {
 
     /**
-     * Reads metadata for every file off the main thread, returning one result
-     * per input file, in input order. A failure for one file never stops
-     * extraction for the others.
+     * Reads files off Main and hands each bounded group of results to [consume]
+     * before starting the next one. Consumers should release encoded artwork
+     * once it is stored. A per-file failure is returned alongside successes.
      */
-    suspend fun extractAll(files: List<DiscoveredAudioFile>): List<MetadataResult>
+    suspend fun extractInBatches(
+        files: List<DiscoveredAudioFile>,
+        consume: suspend (List<MetadataResult>) -> Unit,
+    )
 }

@@ -489,9 +489,8 @@ private fun BottomChrome(
 /**
  * Hosts the three bottom-navigation tabs and keeps each visited tab composed.
  *
- * [Layout] is used instead of a `Box` because a Box would place (and therefore
- * draw and hit-test) every child. Here all visited children are measured, but
- * only the selected tab is placed, and only while the host itself is visible.
+ * [Layout] retains each visited composition, but measures and places only the
+ * selected tab while the host is visible. Hidden tabs are measured on reveal.
  * Unplaced children still keep their composition, lazy-list state and scroll
  * position; they simply cost nothing to draw and cannot receive touches.
  *
@@ -516,8 +515,10 @@ private fun RetainedTabs(
         TopLevelDestination.entries.filter { effectiveMask and (1 shl it.ordinal) != 0 }
     }
 
-    Layout(
-        modifier = modifier.fillMaxSize(),
+    RetainedTabLayout(
+        selectedIndex = tabOrder.indexOf(selected),
+        visible = visible,
+        modifier = modifier,
         content = {
             tabOrder.forEach { destination ->
                 key(destination) {
@@ -540,19 +541,24 @@ private fun RetainedTabs(
                 }
             }
         },
-    ) { measurables, constraints ->
-        // Measuring every visited tab keeps their layout valid while hidden;
-        // only the selected one pays the extra cost of being drawn. The work is
-        // bounded by the number of tabs (three) and happens on tab switches,
-        // not on scroll frames.
-        val placeables = measurables.map { it.measure(constraints) }
-        layout(constraints.maxWidth, constraints.maxHeight) {
-            if (!visible) return@layout
+    )
+}
 
-            val selectedIndex = tabOrder.indexOf(selected)
-            if (selectedIndex in placeables.indices) {
-                placeables[selectedIndex].place(0, 0)
-            }
+/** Keeps tab compositions alive without measuring hidden lists during navigation. */
+@Composable
+internal fun RetainedTabLayout(
+    selectedIndex: Int,
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(
+        modifier = modifier.fillMaxSize(),
+        content = content,
+    ) { measurables, constraints ->
+        val selected = if (visible) measurables.getOrNull(selectedIndex)?.measure(constraints) else null
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            selected?.place(0, 0)
         }
     }
 }

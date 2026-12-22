@@ -7,10 +7,12 @@ import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import com.example.musicplayer.domain.model.DiscoveredAudioFile
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -105,8 +107,6 @@ class MusicScanner @Inject constructor(
      * @return A [ScanResult.Success] containing discovered audio files, or [ScanResult.Failure] if unreadable.
      */
     override suspend fun scanFolder(folderUri: Uri): ScanResult = withContext(ioDispatcher) {
-        val startTime = System.currentTimeMillis()
-
         val rootDoc = try {
             DocumentFile.fromTreeUri(context, folderUri)
         } catch (e: Exception) {
@@ -133,42 +133,32 @@ class MusicScanner @Inject constructor(
             )
         }
 
-        // Traverse with one batched child query per folder instead of the
-        // several provider round-trips DocumentFile needs per document. The
-        // tree document ID is only available for document-tree URIs; without
-        // it the traversal falls back to DocumentFile for the whole tree.
-        val rootDocumentId = runCatching {
-            DocumentsContract.getTreeDocumentId(folderUri)
-        }.getOrNull()
-        val rootDocumentUri = rootDocumentId?.let { documentId ->
-            runCatching {
-                DocumentsContract.buildDocumentUriUsingTree(folderUri, documentId)
-            }.getOrNull()
-        } ?: folderUri
+        scanVerifiedTree(folderUri, rootDoc.uri) { uri, projection ->
+            context.contentResolver.query(uri, projection, null, null, null)
+        }
+    }
 
+    /** Traverses an already verified tree using the provider's document cursors. */
+    internal fun scanVerifiedTree(
+        folderUri: Uri,
+        rootDocumentUri: Uri,
+        query: (Uri, Array<String>?) -> Cursor?,
+    ): ScanResult {
+        val startTime = System.currentTimeMillis()
         val discoveredFiles = mutableListOf<DiscoveredAudioFile>()
         val warnings = mutableListOf<String>()
         var totalFilesScanned = 0
 
-        fun traverse(dirUri: Uri, documentId: String?, currentDepth: Int) {
+        fun traverse(dirUri: Uri, currentDepth: Int) {
             if (currentDepth > MAX_DIRECTORY_DEPTH) {
-                warnings.add("Exceeded maximum directory depth limit at $dirUri")
-                return
+                throw IOException("Exceeded maximum directory depth in folder '${dirUri.lastPathSegment}'")
             }
-
             val entries = try {
-                listChildren(
-                    treeUri = folderUri,
-                    dirUri = dirUri,
-                    documentId = documentId,
-                )
+                listChildren(folderUri, dirUri, query)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                warnings.add(
-                    "Failed to list contents in folder " +
-                        "'${dirUri.lastPathSegment ?: dirUri}': " +
-                        (e.localizedMessage ?: e.message),
-                )
-                return
+                throw IOException("Failed to list contents in folder '${dirUri.lastPathSegment}'", e)
             }
 
             totalFilesScanned += entries.size
@@ -181,47 +171,25 @@ class MusicScanner @Inject constructor(
             val cueHints = readCueHints(entries, warnings)
 
             for (entry in entries) {
-                try {
-                    if (entry.isDirectory) {
-                        traverse(entry.uri, entry.documentId, currentDepth + 1)
-                    } else if (isAudioCandidateByNameAndMime(entry.name, entry.mimeType)) {
-                        val cueFile = cueHints[CueSheetParser.normalizeFileName(entry.name)]
-                        // A cue FILE block with several tracks describes a
-                        // single-file album: emit one DiscoveredAudioFile per
-                        // cue track so each becomes a separate playable entry.
-                        if (cueFile != null && cueFile.tracks.size > 1) {
-                            for (cueTrack in cueFile.tracks) {
-                                // Give every split track a unique URI so it
-                                // persists as its own Room row instead of
-                                // collapsing onto the shared audio file. The
-                                // cue fragment is dropped before playback.
-                                val splitUri = entry.uri.buildUpon()
-                                    .fragment("cue/${cueTrack.number}")
-                                    .build()
-                                discoveredFiles.add(
-                                    DiscoveredAudioFile(
-                                        uri = splitUri,
-                                        name = entry.name,
-                                        mimeType = entry.mimeType,
-                                        size = entry.size,
-                                        lastModified = entry.lastModified,
-                                        parentFolderUri = dirUri,
-                                        artworkFileUri = folderArtworkUri,
-                                        artworkFileLastModified = folderArtworkLastModified,
-                                        cueTrackNumber = cueTrack.number,
-                                        cueDiscNumber = cueFile.discNumber,
-                                        cueTitle = cueTrack.title,
-                                        cueAlbum = cueFile.albumTitle,
-                                        cueArtist = cueFile.performer,
-                                        cueStartOffsetMs = cueTrack.startOffsetMs,
-                                    )
-                                )
-                            }
-                        } else {
-                            val track = cueFile?.tracks?.singleOrNull()
+                if (entry.isDirectory) {
+                    traverse(entry.uri, currentDepth + 1)
+                } else if (isAudioCandidateByNameAndMime(entry.name, entry.mimeType)) {
+                    val cueFile = cueHints[CueSheetParser.normalizeFileName(entry.name)]
+                    // A cue FILE block with several tracks describes a
+                    // single-file album: emit one DiscoveredAudioFile per
+                    // cue track so each becomes a separate playable entry.
+                    if (cueFile != null && cueFile.tracks.size > 1) {
+                        for (cueTrack in cueFile.tracks) {
+                            // Give every split track a unique URI so it
+                            // persists as its own Room row instead of
+                            // collapsing onto the shared audio file. The
+                            // cue fragment is dropped before playback.
+                            val splitUri = entry.uri.buildUpon()
+                                .fragment("cue/${cueTrack.number}")
+                                .build()
                             discoveredFiles.add(
                                 DiscoveredAudioFile(
-                                    uri = entry.uri,
+                                    uri = splitUri,
                                     name = entry.name,
                                     mimeType = entry.mimeType,
                                     size = entry.size,
@@ -229,35 +197,52 @@ class MusicScanner @Inject constructor(
                                     parentFolderUri = dirUri,
                                     artworkFileUri = folderArtworkUri,
                                     artworkFileLastModified = folderArtworkLastModified,
-                                    cueTrackNumber = track?.number,
-                                    cueDiscNumber = cueFile?.discNumber,
-                                    cueAlbum = cueFile?.albumTitle,
-                                    cueArtist = cueFile?.performer,
+                                    cueTrackNumber = cueTrack.number,
+                                    cueDiscNumber = cueFile.discNumber,
+                                    cueTitle = cueTrack.title,
+                                    cueAlbum = cueFile.albumTitle,
+                                    cueArtist = cueFile.performer,
+                                    cueStartOffsetMs = cueTrack.startOffsetMs,
                                 )
                             )
                         }
+                    } else {
+                        val track = cueFile?.tracks?.singleOrNull()
+                        discoveredFiles.add(
+                            DiscoveredAudioFile(
+                                uri = entry.uri,
+                                name = entry.name,
+                                mimeType = entry.mimeType,
+                                size = entry.size,
+                                lastModified = entry.lastModified,
+                                parentFolderUri = dirUri,
+                                artworkFileUri = folderArtworkUri,
+                                artworkFileLastModified = folderArtworkLastModified,
+                                cueTrackNumber = track?.number,
+                                cueDiscNumber = cueFile?.discNumber,
+                                cueAlbum = cueFile?.albumTitle,
+                                cueArtist = cueFile?.performer,
+                            )
+                        )
                     }
-                } catch (e: Exception) {
-                    warnings.add(
-                        "Failed to process item '${entry.name}': " +
-                            (e.localizedMessage ?: e.message),
-                    )
                 }
             }
         }
 
         try {
-            traverse(rootDocumentUri, rootDocumentId, 0)
+            traverse(rootDocumentUri, 0)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            return@withContext ScanResult.Failure(
+            return ScanResult.Failure(
                 folderUri = folderUri,
                 error = e,
-                message = "Scan failed unexpectedly: ${e.localizedMessage ?: e.message}"
+                message = "Could not complete the music folder scan: ${e.localizedMessage ?: e.message}"
             )
         }
 
         val durationMs = System.currentTimeMillis() - startTime
-        ScanResult.Success(
+        return ScanResult.Success(
             folderUri = folderUri,
             audioFiles = discoveredFiles,
             totalFilesScanned = totalFilesScanned,
@@ -267,131 +252,82 @@ class MusicScanner @Inject constructor(
     }
 
     /**
-     * Lists one directory.
-     *
-     * A batched [DocumentsContract] child cursor is used when the provider
-     * returned a tree document ID. Otherwise, or when the provider rejects
-     * that query, the traversal falls back to DocumentFile so non-standard
-     * providers keep working.
+     * Fall back to an ID-only projection if a provider rejects the batched query.
+     * DocumentFile.listFiles can swallow a provider exception and return a partial
+     * list, which cannot safely be used to reconcile the library.
      */
     private fun listChildren(
         treeUri: Uri,
         dirUri: Uri,
-        documentId: String?,
+        query: (Uri, Array<String>?) -> Cursor?,
     ): List<ScannedDocument> {
-        if (documentId != null) {
-            runCatching { queryChildren(treeUri, documentId) }
-                .getOrNull()
-                ?.let { return it }
-        }
-        return queryChildrenWithDocumentFile(dirUri)
-    }
-
-    /**
-     * Reads every child of [parentDocumentId] with one provider query.
-     *
-     * Returns `null` when the provider returns no cursor, which makes the
-     * caller fall back to DocumentFile for this directory.
-     */
-    private fun queryChildren(
-        treeUri: Uri,
-        parentDocumentId: String,
-    ): List<ScannedDocument>? {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
             treeUri,
-            parentDocumentId,
+            DocumentsContract.getDocumentId(dirUri),
         )
-        return context.contentResolver.query(
+        val batched = try {
+            query(childrenUri, DIRECTORY_PROJECTION)
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: UnsupportedOperationException) {
+            null
+        }
+        val listing = batched ?: query(
             childrenUri,
-            DIRECTORY_PROJECTION,
-            null,
-            null,
-            null,
-        )?.use { cursor -> readDocuments(treeUri, cursor) }
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+        ) ?: throw IOException("Provider did not return a child listing for $dirUri")
+
+        return listing.use { cursor ->
+            requireCompleteCursor(cursor)
+            val idIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val readEntry = documentReader(cursor)
+            val documents = ArrayList<ScannedDocument>(cursor.count)
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(idIndex)?.takeIf { it.isNotBlank() }
+                    ?: throw IOException("Missing document ID in $dirUri")
+                val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                val document = readEntry(uri) ?: query(uri, null)?.use { details ->
+                    requireCompleteCursor(details)
+                    if (details.moveToFirst()) documentReader(details)(uri) else null
+                } ?: throw IOException("Missing name or type for $uri")
+                documents += document
+            }
+            documents
+        }
     }
 
-    /** Projects one child cursor into [ScannedDocument] entries. */
-    private fun readDocuments(treeUri: Uri, cursor: Cursor): List<ScannedDocument> {
-        val idIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-        val nameIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-        if (idIndex < 0 || nameIndex < 0) {
-            throw IllegalStateException(
-                "Document provider did not return document ids or display names",
-            )
+    private fun requireCompleteCursor(cursor: Cursor) {
+        if (cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) ||
+            cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR)
+        ) {
+            throw IOException("Document provider returned an incomplete listing")
         }
+    }
+
+    private fun documentReader(cursor: Cursor): (Uri) -> ScannedDocument? {
+        val nameIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
         val mimeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
         val sizeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
         val modifiedIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
-        val documents = ArrayList<ScannedDocument>(cursor.count)
-        while (cursor.moveToNext()) {
-            val documentId = cursor.getString(idIndex) ?: continue
-            val name = cursor.getString(nameIndex) ?: continue
+        return read@{ uri ->
+            val name = nameIndex.takeIf { it >= 0 }?.let(cursor::getString)
+                ?.takeIf { it.isNotBlank() } ?: return@read null
             val mimeType = mimeIndex.takeIf { it >= 0 }?.let(cursor::getString)
-            val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
-                cursor.getLong(sizeIndex).coerceAtLeast(0L)
-            } else {
-                0L
-            }
-            val lastModified = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) {
-                cursor.getLong(modifiedIndex).coerceAtLeast(0L)
-            } else {
-                0L
-            }
-            val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
-            documents += ScannedDocument(
-                documentId = documentId,
+                ?.takeIf { it.isNotBlank() } ?: return@read null
+            ScannedDocument(
                 uri = uri,
                 name = name,
                 mimeType = mimeType,
-                size = size,
-                lastModified = lastModified,
-                isDirectory = resolveIsDirectory(uri, mimeType),
-            )
-        }
-        return documents
-    }
-
-    /**
-     * Resolves whether a cursor entry is a directory. Standard providers
-     * report the directory MIME type; one that omits the MIME type (rare) gets
-     * a single DocumentFile query so its subtree is not silently skipped.
-     */
-    private fun resolveIsDirectory(uri: Uri, mimeType: String?): Boolean {
-        if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) return true
-        if (mimeType != null) return false
-        return runCatching {
-            DocumentFile.fromSingleUri(context, uri)?.isDirectory == true
-        }.getOrDefault(false)
-    }
-
-    /**
-     * Fallback listing for providers that do not answer batched child
-     * queries. Every property is read defensively because a provider may fail
-     * on a single document without failing the whole folder.
-     */
-    private fun queryChildrenWithDocumentFile(dirUri: Uri): List<ScannedDocument> {
-        val directory = if (DocumentsContract.isTreeUri(dirUri)) {
-            DocumentFile.fromTreeUri(context, dirUri)
-        } else {
-            DocumentFile.fromSingleUri(context, dirUri)
-                ?: DocumentFile.fromTreeUri(context, dirUri)
-        } ?: throw IllegalArgumentException("Could not open folder $dirUri")
-
-        return directory.listFiles().map { file ->
-            ScannedDocument(
-                documentId = runCatching {
-                    DocumentsContract.getDocumentId(file.uri)
-                }.getOrNull(),
-                uri = file.uri,
-                name = file.name ?: "",
-                mimeType = runCatching { file.type }.getOrNull(),
-                size = runCatching { file.length() }.getOrDefault(0L),
-                lastModified = runCatching { file.lastModified() }.getOrDefault(0L),
-                isDirectory = runCatching { file.isDirectory }.getOrDefault(false),
+                size = cursor.readNonNegativeLong(sizeIndex),
+                lastModified = cursor.readNonNegativeLong(modifiedIndex),
+                isDirectory = mimeType == DocumentsContract.Document.MIME_TYPE_DIR,
             )
         }
     }
+
+    private fun Cursor.readNonNegativeLong(index: Int): Long =
+        if (index >= 0 && !isNull(index)) getLong(index).coerceAtLeast(0L) else 0L
 
     /**
      * Reads the cue sheets of one folder and maps each audio file name to the
@@ -414,8 +350,10 @@ class MusicScanner @Inject constructor(
                 continue
             }
 
+            // An unreadable sheet may define existing track IDs. Treat that
+            // as incomplete discovery so those tracks survive a retry.
+            val text = readCueText(file.uri)
             try {
-                val text = readCueText(file.uri) ?: continue
                 val sheet = CueSheetParser.parse(text)
 
                 for (cueFile in sheet.files) {
@@ -436,9 +374,11 @@ class MusicScanner @Inject constructor(
                         },
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 warnings.add(
-                    "Failed to read cue sheet '${file.name}': " +
+                    "Failed to parse cue sheet '${file.name}': " +
                         (e.localizedMessage ?: e.message),
                 )
             }
@@ -447,8 +387,8 @@ class MusicScanner @Inject constructor(
         return hints
     }
 
-    /** Reads a cue sheet's text, tolerating missing or unreadable documents. */
-    private fun readCueText(uri: Uri): String? {
+    /** Reads a cue sheet within the existing scan size limit. */
+    private fun readCueText(uri: Uri): String {
         val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
             val output = ByteArrayOutputStream()
             val chunk = ByteArray(8 * 1024)
@@ -460,7 +400,7 @@ class MusicScanner @Inject constructor(
                 total += read
             }
             output.toByteArray()
-        } ?: return null
+        } ?: throw IOException("Could not read cue sheet '${uri.lastPathSegment}'")
 
         return decodeCueText(bytes)
     }
@@ -523,16 +463,8 @@ class MusicScanner @Inject constructor(
         return isAudioMime || isSupportedExt
     }
 
-    /**
-     * One child returned by a directory listing.
-     *
-     * @property documentId SAF document ID, or `null` when the fallback listing
-     *   could not resolve one.
-     * @property isDirectory True for directories, determined from the provider's
-     *   MIME type (or a DocumentFile query when the MIME type is missing).
-     */
+    /** One child returned by a complete directory listing. */
     private data class ScannedDocument(
-        val documentId: String?,
         val uri: Uri,
         val name: String,
         val mimeType: String?,

@@ -25,6 +25,9 @@ class TrackRepositoryImpl @Inject constructor(
     override fun observeByAlbumId(albumId: String): Flow<List<TrackEntity>> =
         trackDao.observeByAlbumId(albumId)
 
+    override fun observeWithoutAlbumId(): Flow<List<TrackEntity>> =
+        trackDao.observeWithoutAlbumId()
+
     override suspend fun getByFolder(folderUri: String): List<TrackEntity> =
         trackDao.getByFolder(folderUri)
 

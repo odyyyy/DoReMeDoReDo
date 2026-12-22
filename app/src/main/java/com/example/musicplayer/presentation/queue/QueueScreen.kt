@@ -159,22 +159,13 @@ fun QueueScreen(
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     val shuffleModeEnabled by viewModel.shuffleModeEnabled.collectAsStateWithLifecycle()
-    val listState = rememberLazyListState()
-    var initialScrollDone by remember { mutableStateOf(false) }
+    val listState = rememberQueueListState(queue)
 
     // Stable action wrappers: method references allocate on every composition,
     // which would invalidate the list and every visible row on any change.
     val onSelect = remember(viewModel) { viewModel::onSelect }
     val onMove = remember(viewModel) { viewModel::onMove }
     val onRemove = remember(viewModel) { viewModel::onRemove }
-
-    // Bring the playing item into view once, when the queue first arrives.
-    LaunchedEffect(queue.currentIndex, queue.size) {
-        if (!initialScrollDone && queue.currentIndex >= 0 && queue.items.isNotEmpty()) {
-            listState.scrollToItem(queue.currentIndex)
-            initialScrollDone = true
-        }
-    }
 
     Column(
         modifier = modifier
@@ -227,6 +218,30 @@ fun QueueScreen(
             )
         }
     }
+}
+
+/**
+ * Starts at the current item before the first lazy layout. If the controller
+ * connects after navigation, position the list when its first queue arrives.
+ */
+@Composable
+internal fun rememberQueueListState(queue: PlaybackQueue): androidx.compose.foundation.lazy.LazyListState {
+    val currentIndex = queue.currentIndex.takeIf { it in queue.items.indices }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentIndex ?: 0)
+    var positioned by remember(listState) {
+        mutableStateOf(
+            currentIndex != null && listState.firstVisibleItemIndex == currentIndex &&
+                listState.firstVisibleItemScrollOffset == 0,
+        )
+    }
+
+    if (!positioned && currentIndex != null) {
+        LaunchedEffect(listState, currentIndex) {
+            listState.scrollToItem(currentIndex)
+            positioned = true
+        }
+    }
+    return listState
 }
 
 @Composable

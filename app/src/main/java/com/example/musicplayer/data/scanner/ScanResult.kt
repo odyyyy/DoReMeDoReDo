@@ -14,7 +14,7 @@ sealed interface ScanResult {
      * @property audioFiles List of discovered candidate audio files.
      * @property totalFilesScanned Total number of items (files + directories) encountered.
      * @property durationMs Elapsed scan duration in milliseconds.
-     * @property warnings Non-fatal recoverable issues encountered during scanning (e.g. inaccessible subdirectories).
+     * @property warnings Non-fatal metadata issues encountered during complete discovery.
      */
     data class Success(
         val folderUri: Uri,
@@ -25,10 +25,10 @@ sealed interface ScanResult {
     ) : ScanResult
 
     /**
-     * Indicates an unrecoverable failure during scanning.
+     * Indicates discovery could not complete safely. Existing index entries must be kept.
      *
      * @property folderUri Root tree URI of the scanned folder.
-     * @property error Underlaying exception causing the failure.
+     * @property error Underlying exception causing the failure.
      * @property message Human-readable error description.
      */
     data class Failure(

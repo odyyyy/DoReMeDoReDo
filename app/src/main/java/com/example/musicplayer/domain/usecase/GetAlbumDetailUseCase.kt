@@ -24,19 +24,16 @@ class GetAlbumDetailUseCase @Inject constructor(
     operator fun invoke(albumId: String): Flow<AlbumDetail?> =
         albumTracks(albumId)
             .map { tracks ->
-                val albumTracks = tracks.filter { it.getAlbumGroupingKey() == albumId }
-                if (albumTracks.isEmpty()) return@map null
-
-                val albums = groupTracksIntoAlbums(albumTracks)
-                val album = albums.firstOrNull() ?: return@map null
-
-                // Album position, not the library's title order, defines how an
-                // album is read and played.
-                val orderedTracks = albumTracks.sortedWith(albumTrackComparator)
-
+                val first = tracks.firstOrNull() ?: return@map null
                 AlbumDetail(
-                    album = album,
-                    tracks = orderedTracks,
+                    album = Album(
+                        id = albumId,
+                        title = first.album,
+                        artist = first.artist,
+                        trackCount = tracks.size,
+                        artworkUri = tracks.firstNotNullOfOrNull { it.artworkUri },
+                    ),
+                    tracks = tracks.sortedWith(albumTrackComparator),
                 )
             }
             // Filtering, grouping and ordering a large album must not block
@@ -48,13 +45,12 @@ class GetAlbumDetailUseCase @Inject constructor(
      *
      * Scanner-produced album IDs are SHA-256-derived hex strings, so they
      * match the indexed `albumId` column directly. A key containing `|` is the
-     * fallback `album|artist` form used for tracks without an album tag; it is
-     * not stored in a column, so those rare albums fall back to observing the
-     * library and filtering it.
+     * fallback `album|artist` form. Only rows with missing IDs need Kotlin
+     * normalization to resolve that key.
      */
     private fun albumTracks(albumId: String): Flow<List<Track>> =
         if (albumId.contains(FALLBACK_KEY_SEPARATOR)) {
-            getTracksUseCase()
+            getTracksUseCase.byFallbackAlbumKey(albumId)
         } else {
             getTracksUseCase.byAlbumId(albumId)
         }

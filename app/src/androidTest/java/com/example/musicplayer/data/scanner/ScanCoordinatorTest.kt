@@ -1,6 +1,10 @@
 package com.example.musicplayer.data.scanner
 
+import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Bundle
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -14,6 +18,7 @@ import com.example.musicplayer.domain.model.CompletedScan
 import com.example.musicplayer.domain.model.DiscoveredAudioFile
 import com.example.musicplayer.domain.model.TrackMetadata
 import com.example.musicplayer.domain.repository.ScanStatusRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -568,6 +573,158 @@ class ScanCoordinatorTest {
         assertEquals(cleanupsAfterSuccessfulScan, store.cleanups)
     }
 
+    @Test
+    fun incompleteNestedListing_preservesIndexUntilCompleteRetry() = runBlocking {
+        var failure: String? = null
+        var removeTrack = false
+        val scanner = MusicScanner(context)
+        val discovery = object : AudioFileDiscovery {
+            override suspend fun scanFolder(folderUri: Uri): ScanResult =
+                scanner.scanVerifiedTree(folderUri, Uri.parse(ROOT)) { uri, projection ->
+                    when (DocumentsContract.getDocumentId(uri)) {
+                        "music" -> listing("nested" to Document.MIME_TYPE_DIR)
+                        "nested" -> when (failure) {
+                            "exception" -> throw IllegalStateException("Nested listing failed")
+                            "no cursor" -> null
+                            "loading" -> listing().apply {
+                                extras = Bundle().apply {
+                                    putBoolean(DocumentsContract.EXTRA_LOADING, true)
+                                }
+                            }
+                            "error" -> listing().apply {
+                                extras = Bundle().apply {
+                                    putString(DocumentsContract.EXTRA_ERROR, "Offline")
+                                }
+                            }
+                            "fallback" -> {
+                                if (projection?.size != 1) {
+                                    throw IllegalArgumentException("Only document IDs are supported")
+                                }
+                                MatrixCursor(arrayOf(Document.COLUMN_DOCUMENT_ID)).apply {
+                                    addRow(arrayOf("keep.mp3"))
+                                    addRow(arrayOf("gone.mp3"))
+                                }
+                            }
+                            else -> if (removeTrack) {
+                                listing("keep.mp3" to "audio/mpeg")
+                            } else {
+                                listing("keep.mp3" to "audio/mpeg", "gone.mp3" to "audio/mpeg")
+                            }
+                        }
+                        "keep.mp3", "gone.mp3" -> listing(
+                            DocumentsContract.getDocumentId(uri) to "audio/mpeg",
+                        )
+                        else -> error("Unexpected URI $uri")
+                    }
+                }
+        }
+        metadata.artwork = mapOf("gone.mp3" to byteArrayOf(1))
+        val status = FakeScanStatusRepository()
+        val store = FakeArtworkStore()
+        val coordinator = coordinator(discovery, scanStatus = status, artworkStore = store)
+
+        failure = "fallback"
+        coordinator.scanFolder(FOLDER)
+        val indexed = dao.getAll()
+        val artwork = store.stored.keys.toSet()
+        assertEquals(2, indexed.size)
+        assertFalse(artwork.isEmpty())
+        metadata.reads = 0
+
+        for (incomplete in listOf("exception", "no cursor", "loading", "error")) {
+            failure = incomplete
+            val outcome = coordinator.scanFolder(FOLDER) as ScanOutcome.Executed
+            assertTrue(incomplete, outcome.state is ScanState.Failed)
+            assertEquals(indexed, dao.getAll())
+            assertEquals(artwork, store.stored.keys.toSet())
+            assertEquals(1, store.cleanups)
+            assertEquals(1, status.markCount)
+            assertEquals(0, metadata.reads)
+        }
+
+        failure = null
+        removeTrack = true
+        val retry = coordinator.scanFolder(FOLDER) as ScanOutcome.Executed
+        val completed = retry.state as ScanState.Completed
+        assertEquals(ScanPersistence(0, 0, 1, 1), completed.persistence)
+        assertEquals(indexed.filter { it.uri.endsWith("keep.mp3") }, dao.getAll())
+        assertTrue(store.stored.isEmpty())
+        assertEquals(2, status.markCount)
+        assertEquals(0, metadata.reads)
+    }
+
+    @Test
+    fun depthCutoff_isAnIncompleteTraversal() {
+        val scanner = MusicScanner(context)
+        val result = scanner.scanVerifiedTree(FOLDER, Uri.parse(ROOT)) { uri, _ ->
+            val id = DocumentsContract.getDocumentId(uri)
+            listing(("d" + id) to Document.MIME_TYPE_DIR)
+        }
+        assertTrue(result is ScanResult.Failure)
+        assertTrue((result as ScanResult.Failure).message.contains("maximum directory depth"))
+    }
+
+    private fun listing(vararg entries: Pair<String, String>): MatrixCursor =
+        MatrixCursor(
+            arrayOf(
+                Document.COLUMN_DOCUMENT_ID,
+                Document.COLUMN_DISPLAY_NAME,
+                Document.COLUMN_MIME_TYPE,
+                Document.COLUMN_SIZE,
+                Document.COLUMN_LAST_MODIFIED,
+            ),
+        ).apply {
+            for ((id, mime) in entries) {
+                addRow(arrayOf<Any>(id, id, mime, 1_024L, 1_700_000_000_000L))
+            }
+        }
+
+    @Test
+    fun cancelledLaterBatch_doesNotReconcileLibraryAndRetryReusesArtwork() = runBlocking {
+        val store = FakeArtworkStore()
+        val status = FakeScanStatusRepository()
+        val discovery = FakeDiscovery(success(file("previous.mp3")))
+        val coordinator = coordinator(discovery, scanStatus = status, artworkStore = store)
+        coordinator.scanFolder(FOLDER)
+        val previous = dao.getAll()
+
+        val files = List(METADATA_BATCH_SIZE + 1) { file("new-$it.mp3") }
+        val cover = byteArrayOf(3)
+        val fullCover = byteArrayOf(4)
+        metadata.artwork = files.associate { it.name to cover }
+        metadata.fullArtwork = files.associate { it.name to fullCover }
+        discovery.result = success(*files.toTypedArray())
+        metadata.beforeBatch = { index ->
+            if (index == 1) {
+                assertEquals(2, store.stored.size)
+                assertEquals(previous, dao.getAll())
+                throw CancellationException("Simulated cancellation before the second batch")
+            }
+        }
+
+        try {
+            coordinator.scanFolder(FOLDER)
+            error("Expected cancellation")
+        } catch (_: CancellationException) {
+            assertEquals(previous, dao.getAll())
+            assertEquals(1, status.markCount)
+            assertEquals(1, store.cleanups)
+        }
+
+        val storedUris = store.stored.keys.toSet()
+        metadata.beforeBatch = {}
+        val retry = coordinator.scanFolder(FOLDER) as ScanOutcome.Executed
+        val completed = retry.state as ScanState.Completed
+        assertEquals(ScanPersistence(files.size, 0, 0, 1), completed.persistence)
+        assertEquals(files.size, dao.count())
+        assertEquals(storedUris, store.stored.keys.toSet())
+        for (row in dao.getAll()) {
+            assertTrue(store.stored.getValue(requireNotNull(row.artworkUri)).contentEquals(cover))
+            assertTrue(store.stored.getValue(requireNotNull(row.fullArtworkUri)).contentEquals(fullCover))
+        }
+        assertEquals(2, status.markCount)
+    }
+
     // --- helpers -------------------------------------------------------------
 
     private fun coordinator(
@@ -635,29 +792,37 @@ class ScanCoordinatorTest {
         /** Number of files pushed through metadata extraction. */
         var reads = 0
 
-        override suspend fun extractAll(files: List<DiscoveredAudioFile>): List<MetadataResult> {
-            reads += files.size
-            return files.map { file ->
-                if (file.name in failingUris) {
-                    MetadataResult.Failure(
-                        file = file,
-                        error = IllegalStateException("unreadable"),
-                        message = "Failed to read metadata for '${file.name}'",
-                    )
-                } else {
-                    MetadataResult.Success(
-                        file = file,
-                        metadata = TrackMetadata(
-                            title = titles[file.name] ?: file.name.substringBefore('.'),
-                            artist = "Artist",
-                            album = "Album",
-                            durationMs = 210_000L,
-                            albumId = "album-key",
-                            artworkBytes = artwork[file.name],
-                            fullArtworkBytes = fullArtwork[file.name],
-                        ),
-                    )
-                }
+        var beforeBatch: suspend (Int) -> Unit = {}
+
+        override suspend fun extractInBatches(
+            files: List<DiscoveredAudioFile>,
+            consume: suspend (List<MetadataResult>) -> Unit,
+        ) {
+            for ((index, batch) in files.chunked(METADATA_BATCH_SIZE).withIndex()) {
+                beforeBatch(index)
+                reads += batch.size
+                consume(batch.map { file ->
+                    if (file.name in failingUris) {
+                        MetadataResult.Failure(
+                            file = file,
+                            error = IllegalStateException("unreadable"),
+                            message = "Failed to read metadata for '${file.name}'",
+                        )
+                    } else {
+                        MetadataResult.Success(
+                            file = file,
+                            metadata = TrackMetadata(
+                                title = titles[file.name] ?: file.name.substringBefore('.'),
+                                artist = "Artist",
+                                album = "Album",
+                                durationMs = 210_000L,
+                                albumId = "album-key",
+                                artworkBytes = artwork[file.name],
+                                fullArtworkBytes = fullArtwork[file.name],
+                            ),
+                        )
+                    }
+                })
             }
         }
     }

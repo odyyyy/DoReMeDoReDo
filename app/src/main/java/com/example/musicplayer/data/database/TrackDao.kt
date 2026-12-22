@@ -43,6 +43,16 @@ interface TrackDao {
     )
     fun observeByAlbumId(albumId: String): Flow<List<TrackEntity>>
 
+    // Match Kotlin's Char.isWhitespace for legacy blank IDs. Current scans
+    // store either a generated ID or null.
+    @Query(
+        "SELECT * FROM tracks WHERE albumId IS NULL OR trim(albumId, " +
+            "char(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,8194,8195," +
+            "8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) = '' " +
+            "ORDER BY title COLLATE NOCASE ASC",
+    )
+    fun observeWithoutAlbumId(): Flow<List<TrackEntity>>
+
     /**
      * Returns tracks belonging to the given [folderUri].
      */

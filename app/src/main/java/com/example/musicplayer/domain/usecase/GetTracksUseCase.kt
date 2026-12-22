@@ -4,6 +4,7 @@ import com.example.musicplayer.data.mapper.toTrack
 import com.example.musicplayer.data.repository.TrackRepository
 import com.example.musicplayer.domain.model.Track
 import com.example.musicplayer.domain.model.TrackSort
+import com.example.musicplayer.domain.model.albumGroupingKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
@@ -44,6 +45,17 @@ class GetTracksUseCase @Inject constructor(
     fun byAlbumId(albumId: String): Flow<List<Track>> =
         trackRepository.observeByAlbumId(albumId)
             .map { rows -> rows.map { it.toTrack() } }
+            .flowOn(Dispatchers.Default)
+
+    /** Resolves a fallback key with the same normalization as the album grid. */
+    fun byFallbackAlbumKey(albumKey: String): Flow<List<Track>> =
+        trackRepository.observeWithoutAlbumId()
+            .map { rows ->
+                rows.mapNotNull { row ->
+                    val key = albumGroupingKey(row.albumId, row.album, row.artist)
+                    if (key == albumKey) row.toTrack() else null
+                }
+            }
             .flowOn(Dispatchers.Default)
 
     /**

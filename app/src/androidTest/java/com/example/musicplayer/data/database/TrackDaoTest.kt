@@ -133,6 +133,18 @@ class TrackDaoTest {
     }
 
     @Test
+    fun observeWithoutAlbumId_returnsOnlyNullAndLegacyBlankIdsInTitleOrder() = runBlocking {
+        val missing = sampleTrack("content://music/missing", title = "Zulu").copy(albumId = null)
+        val blank = sampleTrack("content://music/blank", title = "Alpha").copy(albumId = "")
+        val whitespace = sampleTrack("content://music/space", title = "Beta")
+            .copy(albumId = " \t\u00A0\u3000")
+        val tagged = sampleTrack("content://music/tagged", title = "Gamma")
+        dao.upsertAll(listOf(missing, blank, whitespace, tagged))
+
+        assertEquals(listOf(blank, whitespace, missing), dao.observeWithoutAlbumId().first())
+    }
+
+    @Test
     fun fileBackedDatabase_retainsTracksAfterReopen() = runBlocking {
         val databaseName = "track-dao-reopen-test.db"
         context.deleteDatabase(databaseName)
