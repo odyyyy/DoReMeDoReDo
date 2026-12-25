@@ -247,6 +247,44 @@ class PlayerController @Inject constructor(
         }
     }
 
+    /**
+     * Starts a fresh queue made from [tracks] in a random order.
+     *
+     * The first item of the shuffled order is the random starting track and the
+     * rest become the shuffled "next" tracks. Building the order and the media
+     * items happens on the default dispatcher for large libraries, matching
+     * [setQueue], and a newer queue request cancels an older one that has not
+     * been applied yet.
+     */
+    fun playShuffled(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+
+        lastError = null
+        queueJob?.cancel()
+
+        if (tracks.size <= SYNCHRONOUS_QUEUE_BUILD_LIMIT) {
+            applyQueue(
+                items = shuffledPlaybackQueue(tracks).map { it.toMediaItem() },
+                index = 0,
+            )
+            return
+        }
+
+        queueJob = scope.launch {
+            val items = withContext(Dispatchers.Default) {
+                val order = shuffledPlaybackQueue(tracks)
+                ArrayList<MediaItem>(order.size).apply {
+                    order.forEach { track ->
+                        ensureActive()
+                        add(track.toMediaItem())
+                    }
+                }
+            }
+            if (!isActive) return@launch
+            applyQueue(items = items, index = 0)
+        }
+    }
+
     /** Hands a finished queue to the player. */
     private fun applyQueue(
         items: List<MediaItem>,

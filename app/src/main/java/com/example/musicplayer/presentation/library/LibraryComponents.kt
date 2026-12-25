@@ -9,37 +9,43 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CalendarToday
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +55,21 @@ import com.example.musicplayer.domain.model.TrackSort
 /** Constant shapes, allocated once instead of per composition of the toolbar. */
 private val SearchFieldShape = RoundedCornerShape(14.dp)
 private val QueueBadgeShape = RoundedCornerShape(50)
+
+/** Compact footprint of each action in the Tracks quick-action row. */
+private val QuickActionSize = 40.dp
+
+/**
+ * The explicit sort orders shown as icons next to the play/shuffle actions.
+ * Shuffle has its own dedicated button, so it is not repeated here.
+ */
+private val ExplicitSortOptions = listOf(
+    TrackSort.TITLE,
+    TrackSort.ARTIST,
+    TrackSort.ALBUM,
+    TrackSort.DURATION,
+    TrackSort.DATE_ADDED,
+)
 
 /**
  * Header shared by the Tracks and Albums tabs: the tab title, a quiet subtitle,
@@ -153,8 +174,115 @@ private fun QueueShortcut(
 }
 
 /**
- * Search field with an icon clear action plus a sort menu that shows the active
- * order and an icon per option.
+ * Quick actions and sort options for the Tracks tab, placed below the search
+ * field and spread evenly across the width of the screen.
+ *
+ * The five sort icons behave like the previous sort menu entries: tapping one
+ * applies that order, and the active option is drawn in the accent colour. A
+ * long press shows a tooltip with the option's name. Shuffle reshuffles the
+ * displayed track order (selecting the Shuffle sort), and Play starts a fresh
+ * randomised queue from the displayed tracks, beginning at a random track.
+ */
+@Composable
+fun TracksQuickActions(
+    sort: TrackSort,
+    enabled: Boolean,
+    onSortChange: (TrackSort) -> Unit,
+    onShuffle: () -> Unit,
+    onPlayRandom: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shuffleEnabled = sort == TrackSort.SHUFFLE
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ExplicitSortOptions.forEach { option ->
+            val onSelect = remember(option, onSortChange) { { onSortChange(option) } }
+            SortOptionButton(
+                option = option,
+                selected = sort == option,
+                enabled = enabled,
+                onClick = onSelect,
+            )
+        }
+
+        FilledTonalIconButton(
+            onClick = onShuffle,
+            enabled = enabled,
+            modifier = Modifier.size(QuickActionSize),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Shuffle,
+                contentDescription = "Shuffle tracks",
+                tint = if (shuffleEnabled) colors.primary else colors.onSurfaceVariant,
+            )
+        }
+
+        FilledIconButton(
+            onClick = onPlayRandom,
+            enabled = enabled,
+            modifier = Modifier.size(QuickActionSize),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = colors.primary,
+                contentColor = colors.onPrimary,
+            ),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = "Play random track",
+            )
+        }
+    }
+}
+
+/** One sort-order icon with a long-press tooltip naming the order. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SortOptionButton(
+    option: TrackSort,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val tint = if (selected) colors.primary else colors.onSurfaceVariant
+
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+            TooltipAnchorPosition.Above,
+        ),
+        tooltip = { PlainTooltip { Text(option.label) } },
+        state = rememberTooltipState(),
+        modifier = modifier,
+    ) {
+        IconButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier
+                .size(QuickActionSize)
+                .semantics {
+                    contentDescription = "Sort by ${option.label}"
+                    stateDescription = if (selected) "Selected" else "Not selected"
+                },
+        ) {
+            Icon(
+                imageVector = option.icon(),
+                contentDescription = null,
+                tint = if (enabled) tint else tint.copy(alpha = 0.38f),
+            )
+        }
+    }
+}
+
+/**
+ * Full-width search field, horizontally centred by its symmetric parent
+ * padding. There is no trailing action beside it any more: sort options live in
+ * [TracksQuickActions] on the row below.
  *
  * @param query Deferred search text. It is read here instead of by the caller so
  *   typing re-composes this bar only, not the list container (and its rows) that
@@ -164,113 +292,43 @@ private fun QueueShortcut(
 fun SearchAndSortBar(
     query: () -> String,
     onQueryChange: (String) -> Unit,
-    sort: TrackSort,
-    onSortChange: (TrackSort) -> Unit,
     modifier: Modifier = Modifier,
-    showSort: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     val currentQuery = query()
 
-    Row(
+    OutlinedTextField(
+        value = currentQuery,
+        onValueChange = onQueryChange,
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OutlinedTextField(
-            value = currentQuery,
-            onValueChange = onQueryChange,
-            modifier = Modifier.weight(1f),
-            singleLine = true,
-            shape = SearchFieldShape,
-            textStyle = MaterialTheme.typography.bodyMedium,
-            placeholder = {
-                Text(
-                    text = "Search title, artist, album",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = colors.onSurfaceVariant,
-                )
-            },
-            trailingIcon = {
-                if (currentQuery.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Clear search",
-                            tint = colors.onSurfaceVariant,
-                        )
-                    }
-                }
-            },
-        )
-
-        if (showSort) {
-            SortMenu(sort = sort, onSortChange = onSortChange)
-        }
-    }
-}
-
-@Composable
-private fun SortMenu(
-    sort: TrackSort,
-    onSortChange: (TrackSort) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val colors = MaterialTheme.colorScheme
-
-    Box(modifier = modifier) {
-        FilledTonalIconButton(onClick = { expanded = true }) {
-            Icon(
-                imageVector = Icons.Rounded.Sort,
-                contentDescription = "Sort: ${sort.label}",
-                tint = colors.primary,
+        singleLine = true,
+        shape = SearchFieldShape,
+        textStyle = MaterialTheme.typography.bodyMedium,
+        placeholder = {
+            Text(
+                text = "Search title, artist, album",
+                style = MaterialTheme.typography.bodyMedium,
             )
-        }
-
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
-            TrackSort.entries.forEach { option ->
-                val isSelected = option == sort
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = option.label,
-                            color = if (isSelected) colors.primary else colors.onSurface,
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = option.icon(),
-                            contentDescription = null,
-                            tint = if (isSelected) colors.primary else colors.onSurfaceVariant,
-                        )
-                    },
-                    trailingIcon = {
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Selected",
-                                tint = colors.primary,
-                            )
-                        }
-                    },
-                    onClick = {
-                        onSortChange(option)
-                        expanded = false
-                    },
-                )
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+            )
+        },
+        trailingIcon = {
+            if (currentQuery.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Clear search",
+                        tint = colors.onSurfaceVariant,
+                    )
+                }
             }
-        }
-    }
+        },
+    )
 }
 
 /** Icon shown next to each sort option. */

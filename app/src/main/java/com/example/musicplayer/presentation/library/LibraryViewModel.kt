@@ -166,14 +166,12 @@ class LibraryViewModel @Inject constructor(
             initialValue = 0,
         )
 
-    private val _trackSort = MutableStateFlow(TrackSort.TITLE)
-
     /**
-     * Seed for the random Shuffle sort. It advances whenever the user picks
-     * Shuffle in the sort menu, so choosing the same option again produces a new
-     * random order instead of being a no-op.
+     * Active sort order and Shuffle seed as one atomic state. Updating the mode
+     * and the seed separately could make the combined state stream observe an
+     * intermediate Shuffle emission and shuffle the list twice for one tap.
      */
-    private val _shuffleSeed = MutableStateFlow(0L)
+    private val _sortSelection = MutableStateFlow(TrackSortSelection())
 
     private var tracksJob: Job? = null
 
@@ -235,8 +233,7 @@ class LibraryViewModel @Inject constructor(
             buildTracksUiState(
                 tracks = domainTracks,
                 searchQuery = _searchQuery,
-                sort = _trackSort,
-                shuffleSeed = _shuffleSeed,
+                sortSelection = _sortSelection,
             ).collect { state ->
                 _tracksUiState.value = state
             }
@@ -248,11 +245,9 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun onSortChange(sort: TrackSort) {
-        // Re-selecting Shuffle must produce a new random order.
-        if (sort == TrackSort.SHUFFLE) {
-            _shuffleSeed.value += 1
-        }
-        _trackSort.value = sort
+        // A single atomic StateFlow update: choosing Shuffle advances the seed
+        // at the same time as the mode changes, so the list is shuffled once.
+        _sortSelection.value = _sortSelection.value.selecting(sort)
     }
 
     /**
@@ -267,6 +262,25 @@ class LibraryViewModel @Inject constructor(
         val state = _tracksUiState.value as? TracksUiState.Ready ?: return
         if (index !in state.tracks.indices) return
         playerController.setQueue(state.tracks, index)
+    }
+
+    /**
+     * Starts a new queue from the currently displayed tracks in a fresh random
+     * order: a random track starts playing and every following track is
+     * shuffled.
+     */
+    fun playRandomTrack() {
+        val state = _tracksUiState.value as? TracksUiState.Ready ?: return
+        if (state.tracks.isEmpty()) return
+        playerController.playShuffled(state.tracks)
+    }
+
+    /**
+     * Shuffles the displayed track order, drawing a new random order every
+     * time the action is used.
+     */
+    fun shuffleTracks() {
+        onSortChange(TrackSort.SHUFFLE)
     }
 
     /** Appends [track] to the end of the playback queue. */

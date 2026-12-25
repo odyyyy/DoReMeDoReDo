@@ -63,13 +63,35 @@ sealed interface TracksUiState {
 const val SEARCH_DEBOUNCE_MS = 300L
 
 /**
+ * The active sort order together with the seed of its Shuffle order.
+ *
+ * Keeping both values in one immutable state makes a Sort/Shuffle selection a
+ * single StateFlow update. Passing the mode and seed as two independent flows
+ * let `combine` emit an intermediate state (for example a Shuffle order with
+ * the previous seed, followed by the new seed), which produced two shuffles for
+ * one shuffle tap.
+ */
+data class TrackSortSelection(
+    val sort: TrackSort = TrackSort.TITLE,
+    val shuffleSeed: Long = 0L,
+) {
+    /** Returns the next selection, advancing the seed when Shuffle is chosen. */
+    fun selecting(sort: TrackSort): TrackSortSelection =
+        if (sort == TrackSort.SHUFFLE) {
+            copy(sort = sort, shuffleSeed = shuffleSeed + 1)
+        } else {
+            copy(sort = sort)
+        }
+}
+
+/**
  * Builds the Track-list state stream from the three inputs that drive it.
  *
  * - [searchQuery] is debounced by [SEARCH_DEBOUNCE_MS] so typing does not
  *   re-filter per keystroke. A blank query bypasses the debounce, so the
  *   initial library appears without waiting.
- * - Explicit [sort] changes apply immediately (the debounce only gates the
- *   query stage of the `combine`).
+ * - Explicit [sortSelection] changes apply immediately (the debounce only gates
+ *   the query stage of the `combine`).
  * - Filtering, sorting, and the row projections (format badge, duration label)
  *   run on [dispatcher] rather than the main thread; a failing source is
  *   surfaced as [TracksUiState.Error] instead of crashing the stream.
@@ -78,8 +100,7 @@ const val SEARCH_DEBOUNCE_MS = 300L
 fun buildTracksUiState(
     tracks: Flow<List<Track>>,
     searchQuery: Flow<String>,
-    sort: Flow<TrackSort>,
-    shuffleSeed: Flow<Long> = flowOf(0L),
+    sortSelection: Flow<TrackSortSelection>,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ): Flow<TracksUiState> {
     // Explicit type: R must widen to TracksUiState so .catch can emit Error.
@@ -87,16 +108,20 @@ fun buildTracksUiState(
     val state: Flow<TracksUiState> = combine(
         tracks,
         searchQuery.debounce { if (it.isBlank()) 0L else SEARCH_DEBOUNCE_MS },
-        sort,
-        shuffleSeed,
-    ) { allTracks, query, activeSort, seed ->
-        val visible = filterAndSortTracks(allTracks, query, activeSort, seed)
+        sortSelection,
+    ) { allTracks, query, selection ->
+        val visible = filterAndSortTracks(
+            tracks = allTracks,
+            query = query,
+            sort = selection.sort,
+            shuffleSeed = selection.shuffleSeed,
+        )
         TracksUiState.Ready(
             tracks = visible,
             rows = rowCache.rowsFor(library = allTracks, visible = visible),
             totalTracks = allTracks.size,
             query = query,
-            sort = activeSort,
+            sort = selection.sort,
         )
     }
     return state
@@ -105,6 +130,23 @@ fun buildTracksUiState(
             emit(TracksUiState.Error(throwable.message ?: "Unknown error while loading tracks"))
         }
 }
+
+/** Convenience overload for callers that keep the sort and seed as two flows. */
+@OptIn(FlowPreview::class)
+fun buildTracksUiState(
+    tracks: Flow<List<Track>>,
+    searchQuery: Flow<String>,
+    sort: Flow<TrackSort>,
+    shuffleSeed: Flow<Long> = flowOf(0L),
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): Flow<TracksUiState> = buildTracksUiState(
+    tracks = tracks,
+    searchQuery = searchQuery,
+    sortSelection = combine(sort, shuffleSeed) { activeSort, seed ->
+        TrackSortSelection(sort = activeSort, shuffleSeed = seed)
+    },
+    dispatcher = dispatcher,
+)
 
 /**
  * Reuses track display models across search/sort emissions.

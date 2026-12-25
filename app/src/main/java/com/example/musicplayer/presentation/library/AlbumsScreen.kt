@@ -17,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicplayer.domain.model.Album
-import com.example.musicplayer.domain.model.TrackSort
 import com.example.musicplayer.presentation.components.AlbumCard
 import com.example.musicplayer.presentation.components.LoadingStatus
 import com.example.musicplayer.presentation.components.MessageStatus
@@ -45,7 +44,6 @@ fun AlbumsScreen(
     val onClearFolder = remember(viewModel) { viewModel::onClearFolder }
     val onRescan = remember(viewModel) { viewModel::rescanCurrentFolder }
     val onQueryChange = remember(viewModel) { viewModel::onSearchQueryChange }
-    val onSortChange = remember(viewModel) { viewModel::onSortChange }
     val onOpenAlbum = remember(onAlbumSelected) {
         { album: Album -> onAlbumSelected(album.id) }
     }
@@ -83,9 +81,6 @@ fun AlbumsScreen(
             SearchAndSortBar(
                 query = deferredQuery,
                 onQueryChange = onQueryChange,
-                sort = TrackSort.TITLE,
-                onSortChange = onSortChange,
-                showSort = false,
             )
 
             Spacer(modifier = Modifier.height(12.dp))

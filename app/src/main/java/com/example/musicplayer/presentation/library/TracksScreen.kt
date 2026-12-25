@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -71,12 +73,30 @@ fun TracksScreen(
     val onQueryChange = remember(viewModel) { viewModel::onSearchQueryChange }
     val onSortChange = remember(viewModel) { viewModel::onSortChange }
     val onTrackSelected = remember(viewModel) { viewModel::onTrackSelected }
+    val onPlayRandom = remember(viewModel) { viewModel::playRandomTrack }
     val onPlayNext = remember(viewModel) { viewModel::onPlayNext }
     val onAddToQueue = remember(viewModel) { viewModel::onAddToQueue }
     val onRetry = remember(viewModel) { viewModel::retryTracks }
     val onDismissPlaybackError = remember(viewModel) { viewModel::dismissPlaybackError }
     val onClearQuery = remember(viewModel) { { viewModel.onSearchQueryChange("") } }
     val deferredQuery = remember(searchQuery) { { searchQuery.value } }
+
+    // Lazy lists normally keep the old first visible row anchored by key when
+    // the order changes, following that track to its new index. Pin the current
+    // numeric scroll position before requesting shuffle, which clears the anchor
+    // in LazyListState so the new order is rendered there in a single update.
+    val listState = rememberLazyListState()
+    val onShuffleTracks = remember(viewModel, listState) {
+        {
+            listState.requestScrollToItem(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+            )
+            viewModel.shuffleTracks()
+        }
+    }
+
+    val readyTracks = tracksState as? TracksUiState.Ready
 
     LibraryGate(
         state = uiState,
@@ -109,13 +129,21 @@ fun TracksScreen(
                 onDismiss = onDismissPlaybackError,
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             SearchAndSortBar(
                 query = deferredQuery,
                 onQueryChange = onQueryChange,
-                sort = (tracksState as? TracksUiState.Ready)?.sort ?: TrackSort.TITLE,
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            TracksQuickActions(
+                sort = readyTracks?.sort ?: TrackSort.TITLE,
+                enabled = readyTracks?.tracks?.isNotEmpty() == true,
                 onSortChange = onSortChange,
+                onShuffle = onShuffleTracks,
+                onPlayRandom = onPlayRandom,
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -124,6 +152,7 @@ fun TracksScreen(
                 tracksState = tracksState,
                 isScanning = ready.isScanning,
                 playbackHighlight = playbackHighlight,
+                listState = listState,
                 onTrackSelected = onTrackSelected,
                 onPlayNext = onPlayNext,
                 onAddToQueue = onAddToQueue,
@@ -163,6 +192,7 @@ private fun TracksBody(
     tracksState: TracksUiState,
     isScanning: Boolean,
     playbackHighlight: State<PlaybackHighlight?>,
+    listState: LazyListState,
     onTrackSelected: (Int) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
@@ -213,6 +243,7 @@ private fun TracksBody(
             else -> TrackList(
                 state = tracksState,
                 playbackHighlight = playbackHighlight,
+                listState = listState,
                 onTrackSelected = onTrackSelected,
                 onPlayNext = onPlayNext,
                 onAddToQueue = onAddToQueue,
@@ -226,6 +257,7 @@ private fun TracksBody(
 private fun TrackList(
     state: TracksUiState.Ready,
     playbackHighlight: State<PlaybackHighlight?>,
+    listState: LazyListState,
     onTrackSelected: (Int) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
@@ -236,6 +268,7 @@ private fun TrackList(
     val rowStyle = rememberTrackRowStyle()
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
