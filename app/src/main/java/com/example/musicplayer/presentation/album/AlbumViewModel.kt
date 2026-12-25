@@ -52,7 +52,11 @@ class AlbumViewModel @Inject constructor(
         .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
+            // Keep the album observation and its prepared rows alive while the
+            // album screen is covered by Now Playing. Stopping and restarting
+            // the query on Back re-read the album and compared the freshly
+            // mapped state on the main thread during the return animation.
+            started = SharingStarted.Lazily,
             initialValue = AlbumUiState.Loading,
         )
 

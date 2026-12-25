@@ -1,9 +1,12 @@
 package com.example.musicplayer.presentation.player
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicplayer.presentation.components.MiniPlayer
@@ -23,10 +26,18 @@ fun MiniPlayerHost(
     onOpenNowPlaying: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: PlayerViewModel = hiltViewModel(),
+    onHeightChanged: (Int) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val progress = viewModel.progress.collectAsStateWithLifecycle()
-    val miniPlayerState = state ?: return
+    val currentOnHeightChanged by rememberUpdatedState(onHeightChanged)
+    val miniPlayerState = state
+    if (miniPlayerState == null) {
+        // The panel is absent while nothing is loaded; report zero so hosts
+        // reserving its height do not keep stale space after the queue empties.
+        SideEffect { currentOnHeightChanged(0) }
+        return
+    }
 
     // Stable wrappers: the panel sits in the app-level Scaffold, so it is
     // recomposed together with the current destination; fresh method references
@@ -41,7 +52,7 @@ fun MiniPlayerHost(
         onTogglePlayPause = onTogglePlayPause,
         onPrevious = onPrevious,
         onNext = onNext,
-        modifier = modifier,
+        modifier = modifier.onSizeChanged { currentOnHeightChanged(it.height) },
         // Deferred read: only the thin progress line recomposes per tick.
         progress = { progress.value },
     )

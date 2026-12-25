@@ -2576,3 +2576,65 @@ Debug assembly, unit tests, Android test assembly and whitespace checks passed. 
 Retained tabs now measure only the visible selected tab. Navigation changes the content height, so measuring every visited tab repeated layout work for hidden library lists while the detail screen was opening. Hidden compositions retain their state and use fresh constraints when revealed.
 
 Debug assembly and unit tests passed. The focused retained-layout and queue-opening Android tests passed on the API 37 emulator. They verify zero hidden-tab measurements during resizing, correct constraints on reveal, and initial queue positioning. The initial multi-target instrumentation attempt encountered a booting target and was stopped, then rerun successfully on the emulator. Lint still reports the existing WrongConstant error in PlaybackService.kt. End-to-end opening latency remains unmeasured.
+
+## Task 42 — Shuffle-play and shuffle actions on the Tracks screen
+
+**Status:** DONE  
+**Priority:** High  
+**Depends on:** Tasks 12, 14, 29, 31
+
+### Goal
+
+Add a centered search field and one evenly spaced quick-action row below it containing the five sort options (Title, Artist, Album, Duration, Date added) as icons, plus Shuffle and Play.
+
+### Work
+
+- [x] Search field is now a full-width, horizontally centered field with no trailing sort button; the same field is reused on Albums.
+- [x] Added `TracksQuickActions` below `SearchAndSortBar` in `TracksScreen`, using `Arrangement.SpaceEvenly` with compact 40 dp controls so all seven controls have equal spacing.
+- [x] Sort options are shown as individual icons (Title, Artist, Album, Duration, Date added) with the active order in the accent colour; each has a Material tooltip (`PlainTooltip`) on long press showing its label and a "Sort by …" accessibility description.
+- [x] Tapping a sort icon applies the same sort behaviour as the previous sort menu; Shuffle remains the separate button and still selects/reshuffles the Shuffle sort.
+- [x] Shuffling now keeps the list at the user's current scroll position in one clean update: before requesting shuffle, `LazyListState.requestScrollToItem` pins the current first visible index/offset and clears the key anchor, so the lazy list does not follow the old first row and does not auto-scroll to the top.
+- [x] Sort mode and shuffle seed are now one atomic `TrackSortSelection` StateFlow (`selecting(sort)` increments the seed only when Shuffle is chosen), eliminating the intermediate combined emission that could apply two different shuffle orders for a single tap.
+- [x] Play action builds a fresh queue from the currently displayed (filtered/sorted) tracks in a new random order and starts playback at the first (random) track.
+- [x] Shuffle action reshuffles the displayed track list using the existing Shuffle sort; pressing it again draws a new order because the shuffle seed advances.
+- [x] The shuffle icon reflects the active Shuffle sort; both actions are disabled when there are no displayed tracks.
+- [x] Added `shuffledPlaybackQueue` (Fisher-Yates, one O(n) copy) plus `PlayerController.playShuffled`, which moves order construction and media-item building off the main thread for libraries above the existing synchronous build limit and cancels superseded queue requests.
+- [x] Added content descriptions "Shuffle tracks" and "Play random track".
+
+### Validation performed
+
+- `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:compileDebugAndroidTestKotlin` -> BUILD SUCCESSFUL; 5 new `ShuffledQueueTest` cases pass (empty/single, no duplicates, order actually changes, deterministic seed, varied starting tracks).
+- No device or emulator was attached, so runtime interaction was not exercised.
+
+## Task 43 — Fix laggy/blinking Back transition from Now Playing to an album
+
+**Status:** DONE  
+**Priority:** High  
+**Depends on:** Tasks 30, 35, 39, 41
+
+### Goal
+
+Remove the stutter and flash that occurred only when returning from the playback screen (`NowPlaying`) to a concrete album details screen, while keeping the transition of every other Back path unchanged.
+
+### Root causes
+
+- Captured frames on the emulator showed the real defect: on Back to an album, the Scaffold's shared `bottomBar` padding jumped from the playback screen's height to the album's height (Mini Player reserved) in one frame. The outgoing Now Playing destination was re-laid out with the shorter constraints while it was still visible, so its artwork shrank and transport controls jumped upward before the exit motion ran (and the resized artwork request flickered).
+- The album destination is opaque and re-created by `NavHost` on Back, unlike the retained tab host underneath `Routes.HOME`. Fading the album in underneath while also fading the playback screen out above let the window background show through mid-transition.
+- `AlbumViewModel` used `WhileSubscribed(5_000)` for its detail flow, so after a longer playback session the Room query restarted and the freshly mapped state was compared on the main thread during the return animation.
+- `AlbumScreen` wrapped its content in an extra 200 ms `Crossfade`, adding another animated layer on top of the navigation transition.
+
+### Changes
+
+- [x] `AppNavigation` no longer applies the shared bottom Scaffold padding to the navigation content. Each destination owns its bottom inset (navigation-bar inset plus the chrome that belongs to it: Mini Player for albums, Mini Player and bottom tabs for the tab host, none for playback/queue). The `NavHost` therefore keeps full-height constraints during transitions: outgoing Now Playing no longer resizes or jumps, while the incoming album is laid out at its final height on its first frame.
+- [x] `MiniPlayerHost` reports its measured height (and zero when nothing is loaded); `AppBottomBar` height is measured as well, so the per-destination insets match the drawn chrome.
+- [x] `AppNavigation.popExitTransition` uses the same slide + fade as every other Back transition (the playback screen moves aside), including when returning to an album.
+- [x] Returning from playback to an album got a dedicated, clearly visible shared-axis motion (`ALBUM_POP_SLIDE_MS = 320`, fade over 300 ms with a 20 ms delay): the playback screen slides right and fades out across the whole slide, while the opaque album stays underneath without fading in. The previous 140 ms fade finished before the 220 ms slide could be perceived and the double fade read as a quick crossfade. Other Back targets keep their existing timings. Frame capture with `animator_duration_scale = 10` on the API 37 emulator confirmed the playback screen visibly at a partial horizontal offset with the album beneath it.
+- [x] Now Playing opened from an album is now a retained overlay above the `NavHost` while the album destination stays current. Back reveals the already-composed and already-laid-out album instead of composing the whole album screen again during the transition; this removes the first-run stutter that disappeared after repeated use/JIT warm-up. The overlay uses push/pop enter-exit specs when Queue or another album is opened from it, blocks touches from reaching the album underneath, and handles back through its own `BackHandler`. Album→Now Playing→Back, Now Playing→Queue→Back, and Now Playing→Album→Back were exercised on the API 37 emulator.
+- [x] `AlbumViewModel.uiState` now uses `SharingStarted.Lazily`, keeping the album query and prepared rows warm while the album is covered by Now Playing, so returning does not re-query/re-map on the main thread.
+- [x] Replaced `AlbumScreen`'s `Crossfade` wrapper with direct rendering of the current `AlbumUiState`.
+
+### Validation performed
+
+- `./gradlew :app:assembleDebug` -> BUILD SUCCESSFUL.
+- Emulator API 37 reproduction with a 5-track Music folder: frame captures before the fix showed Now Playing's artwork and controls jumping upward on the first Back frame; after the fix the same capture shows Now Playing keeping its full size while the Mini Player appears, followed by the album at its final padded layout.
+- `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:compileDebugAndroidTestKotlin` -> BUILD SUCCESSFUL.

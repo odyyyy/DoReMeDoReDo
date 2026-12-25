@@ -16,9 +16,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -28,16 +32,24 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -128,6 +140,26 @@ fun AppNavigation(
     ]
 
     val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+
+    // Actual chrome heights, measured once the pieces have been laid out. Each
+    // destination applies the chrome height that belongs to that destination as
+    // its own bottom padding instead of sharing one Scaffold padding. A shared
+    // padding changed the constraints of the outgoing destination during a pop
+    // transition, re-laying out Now Playing (its artwork and transport jumped)
+    // while it was still sliding away.
+    var miniPlayerHeightPx by remember { mutableIntStateOf(0) }
+    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    val navigationBarBottomPx = WindowInsets.navigationBars.getBottom(density)
+
+    val playbackBottomInset: Dp = with(density) { navigationBarBottomPx.toDp() }
+    val albumBottomInset: Dp = with(density) {
+        (navigationBarBottomPx + miniPlayerHeightPx).toDp()
+    }
+    val tabsBottomInset: Dp = with(density) {
+        (navigationBarBottomPx + miniPlayerHeightPx + bottomBarHeightPx).toDp()
+    }
 
     // Navigation callbacks are hoisted: AppNavigation re-composes on every
     // back-stack change, and a fresh lambda on each pass would invalidate the
@@ -150,19 +182,76 @@ fun AppNavigation(
             navController.navigate(Routes.QUEUE)
         }
     }
-    val onOpenNowPlaying: () -> Unit = remember(navController, focusManager) {
-        {
-            focusManager.clearFocus()
-            navController.navigate(Routes.NOW_PLAYING) {
-                // Repeated taps on the panel must not stack screens.
-                launchSingleTop = true
-            }
-        }
-    }
     val onAlbumSelected: (String) -> Unit = remember(navController, focusManager) {
         { albumId: String ->
             focusManager.clearFocus()
             navController.navigate(Routes.albumDetail(albumId))
+        }
+    }
+
+    // Now Playing opened from an album is shown as a retained overlay above the
+    // NavHost while the album destination stays current. Returning to the album
+    // therefore reveals the already-composed album screen instead of composing
+    // it again during the Back animation (the first compositions were the source
+    // of the first-run stutter).
+    var albumOverlayOpen by rememberSaveable { mutableStateOf(false) }
+    var albumOverlayBaseId by rememberSaveable { mutableStateOf<String?>(null) }
+    var albumOverlayEnterIsPop by remember { mutableStateOf(false) }
+    var albumOverlayExitIsPop by remember { mutableStateOf(false) }
+    val currentEntryId = backStackEntry?.id
+    val albumOverlayVisible = albumOverlayOpen &&
+        albumOverlayBaseId != null &&
+        albumOverlayBaseId == currentEntryId
+
+    // Rebind after a configuration/process restoration once the album entry is
+    // back on screen.
+    LaunchedEffect(albumOverlayOpen, currentRoute, currentEntryId) {
+        if (albumOverlayOpen && albumOverlayBaseId == null &&
+            currentRoute == Routes.ALBUM_DETAIL && currentEntryId != null) {
+            albumOverlayBaseId = currentEntryId
+        }
+    }
+
+    val currentRouteForOpen = rememberUpdatedState(currentRoute)
+    val currentEntryIdForOpen = rememberUpdatedState(currentEntryId)
+    val onOpenNowPlaying: () -> Unit = remember(navController, focusManager) {
+        {
+            focusManager.clearFocus()
+            val route = currentRouteForOpen.value
+            val entryId = currentEntryIdForOpen.value
+            if (route == Routes.ALBUM_DETAIL && entryId != null) {
+                albumOverlayEnterIsPop = false
+                albumOverlayExitIsPop = false
+                albumOverlayBaseId = entryId
+                albumOverlayOpen = true
+            } else {
+                navController.navigate(Routes.NOW_PLAYING) {
+                    // Repeated taps on the panel must not stack screens.
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
+    val onCloseAlbumOverlay: () -> Unit = remember {
+        {
+            albumOverlayExitIsPop = true
+            albumOverlayOpen = false
+            albumOverlayBaseId = null
+        }
+    }
+    val onOpenQueueFromOverlay: () -> Unit = remember(navController, focusManager) {
+        {
+            albumOverlayEnterIsPop = true
+            albumOverlayExitIsPop = false
+            focusManager.clearFocus()
+            navController.navigate(Routes.QUEUE)
+        }
+    }
+    val onAlbumSelectedFromOverlay: (String) -> Unit = remember(onAlbumSelected) {
+        { albumId ->
+            albumOverlayEnterIsPop = true
+            albumOverlayExitIsPop = false
+            onAlbumSelected(albumId)
         }
     }
 
@@ -178,8 +267,13 @@ fun AppNavigation(
 
     // While the tabs are showing, the chrome describes the selected tab rather
     // than the empty home route. On a detail screen it describes that detail, so
-    // the bar and Mini Player follow the same rules as before.
-    val chromeRoute = if (onHome) selectedTab.route else currentRoute
+    // the bar and Mini Player follow the same rules as before. The album-based
+    // Now Playing overlay hides the chrome like the regular playback destination.
+    val chromeRoute = when {
+        albumOverlayVisible -> Routes.NOW_PLAYING
+        onHome -> selectedTab.route
+        else -> currentRoute
+    }
 
     // Back from Albums/Settings returns to Tracks first; only Tracks exits the
     // app. A pushed detail screen keeps its own back handling in the NavHost.
@@ -232,21 +326,31 @@ fun AppNavigation(
                     MiniPlayerHost(
                         viewModel = playerViewModel,
                         onOpenNowPlaying = onOpenNowPlaying,
+                        onHeightChanged = { height -> miniPlayerHeightPx = height },
                     )
                 },
                 bottomBar = {
                     AppBottomBar(
                         currentRoute = selectedTab.route,
                         onNavigate = onNavigateTab,
+                        modifier = Modifier.onSizeChanged { bottomBarHeightPx = it.height },
                     )
                 },
             )
         },
     ) { innerPadding ->
+        // Top, start, and end insets stay shared; the bottom is owned per
+        // destination (see the chrome heights above). The content therefore
+        // keeps full-height constraints while navigating, so the outgoing
+        // screen is not re-laid out when the destination's chrome changes.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(
+                    start = innerPadding.calculateStartPadding(layoutDirection),
+                    top = innerPadding.calculateTopPadding(),
+                    end = innerPadding.calculateEndPadding(layoutDirection),
+                ),
         ) {
             // The tab host takes part in the same shared-axis motion as the
             // destinations: it moves out of the way while a detail screen is
@@ -285,10 +389,12 @@ fun AppNavigation(
                 libraryViewModel = libraryViewModel,
                 onOpenQueue = onOpenQueue,
                 onAlbumSelected = onAlbumSelected,
-                modifier = Modifier.graphicsLayer {
-                    // Draw-phase read: the animation drives this layer directly.
-                    translationX = tabHostShift.value * size.width
-                },
+                modifier = Modifier
+                    .padding(bottom = tabsBottomInset)
+                    .graphicsLayer {
+                        // Draw-phase read: the animation drives this layer directly.
+                        translationX = tabHostShift.value * size.width
+                    },
             )
 
             NavHost(
@@ -318,18 +424,58 @@ fun AppNavigation(
                 // cross-draw made it feel heavy. The shorter clock cuts the
                 // number of double-drawn frames without changing the motion.
                 popEnterTransition = {
-                    navigationEnter(
-                        initialOffsetX = { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION },
-                        slideMillis = POP_SLIDE_MS,
-                        fadeMillis = POP_FADE_IN_MS,
-                    )
+                    if (targetState.destination.route == Routes.ALBUM_DETAIL) {
+                        // Returning from playback to an album: the album sits
+                        // underneath the leaving playback screen and slides in
+                        // fully opaque. It must not fade in as well, otherwise the
+                        // two alpha layers cross-fade and hide the horizontal
+                        // motion (and dip toward the window background).
+                        slideInHorizontally(
+                            animationSpec = tween(
+                                ALBUM_POP_SLIDE_MS,
+                                easing = FastOutSlowInEasing,
+                            ),
+                            initialOffsetX = { fullWidth ->
+                                -fullWidth / NAVIGATION_SLIDE_FRACTION
+                            },
+                        )
+                    } else {
+                        navigationEnter(
+                            initialOffsetX = { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION },
+                            slideMillis = POP_SLIDE_MS,
+                            fadeMillis = POP_FADE_IN_MS,
+                        )
+                    }
                 },
                 popExitTransition = {
-                    navigationExit(
-                        targetOffsetX = { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION },
-                        slideMillis = POP_SLIDE_MS,
-                        fadeMillis = POP_FADE_OUT_MS,
-                    )
+                    if (targetState.destination.route == Routes.ALBUM_DETAIL) {
+                        // Keep the playback screen clearly visible while it slides
+                        // to the side and let it fade over the full slide; the
+                        // default short pop fade made this transition read as an
+                        // instant switch. The motion matches the other Back paths,
+                        // just long enough to be seen.
+                        slideOutHorizontally(
+                            animationSpec = tween(
+                                ALBUM_POP_SLIDE_MS,
+                                easing = FastOutSlowInEasing,
+                            ),
+                            targetOffsetX = { fullWidth ->
+                                fullWidth / NAVIGATION_SLIDE_FRACTION
+                            },
+                        ) + fadeOut(
+                            animationSpec = tween(
+                                ALBUM_POP_FADE_OUT_MS,
+                                delayMillis = ALBUM_POP_FADE_DELAY_MS,
+                                easing = FastOutLinearInEasing,
+                            ),
+                        )
+                    } else {
+                        navigationExit(
+                            targetOffsetX = { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION },
+                            slideMillis = POP_SLIDE_MS,
+                            fadeMillis = POP_FADE_OUT_MS,
+                        )
+                    }
                 },
             ) {
                 composable(Routes.HOME) {
@@ -345,7 +491,7 @@ fun AppNavigation(
                         navArgument("albumId") { type = NavType.StringType },
                     ),
                 ) {
-                    DestinationSurface {
+                    DestinationSurface(bottomInset = albumBottomInset) {
                         AlbumScreen(
                             onBackClicked = { navController.popBackStack() },
                         )
@@ -353,7 +499,7 @@ fun AppNavigation(
                 }
 
                 composable(Routes.NOW_PLAYING) {
-                    DestinationSurface {
+                    DestinationSurface(bottomInset = playbackBottomInset) {
                         NowPlayingScreen(
                             viewModel = playerViewModel,
                             onBackClicked = { navController.popBackStack() },
@@ -364,16 +510,85 @@ fun AppNavigation(
                 }
 
                 composable(Routes.QUEUE) {
-                    DestinationSurface {
+                    DestinationSurface(bottomInset = playbackBottomInset) {
                         QueueScreen(
                             onBackClicked = { navController.popBackStack() },
                         )
                     }
                 }
             }
+
+            // Now Playing over an album, kept as a sibling overlay so the album
+            // destination below stays composed while playback is open.
+            AnimatedVisibility(
+                visible = albumOverlayVisible,
+                enter = if (albumOverlayEnterIsPop) overlayPopEnter() else overlayPushEnter(),
+                exit = if (albumOverlayExitIsPop) overlayPopExit() else overlayPushExit(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                DestinationSurface(
+                    bottomInset = playbackBottomInset,
+                    modifier = Modifier.blockPointerInput(),
+                ) {
+                    BackHandler(enabled = albumOverlayVisible) {
+                        onCloseAlbumOverlay()
+                    }
+                    NowPlayingScreen(
+                        viewModel = playerViewModel,
+                        onBackClicked = onCloseAlbumOverlay,
+                        onOpenQueue = onOpenQueueFromOverlay,
+                        onOpenAlbum = onAlbumSelectedFromOverlay,
+                    )
+                }
+            }
         }
     }
 }
+
+/** Keeps touches on the overlay from reaching the retained album underneath. */
+private fun Modifier.blockPointerInput(): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        down.consume()
+        do {
+            val event = awaitPointerEvent()
+            event.changes.forEach { it.consume() }
+        } while (event.changes.any { it.pressed })
+    }
+}
+
+/** Push-style entrance for the album-based Now Playing overlay. */
+private fun overlayPushEnter(): EnterTransition =
+    navigationEnter(
+        initialOffsetX = { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION },
+    )
+
+/** Push-style exit when a Queue or another album is opened from the overlay. */
+private fun overlayPushExit(): ExitTransition =
+    navigationExit(
+        targetOffsetX = { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION },
+    )
+
+/** Pop-style entrance when returning to the overlay from Queue/another album. */
+private fun overlayPopEnter(): EnterTransition =
+    navigationEnter(
+        initialOffsetX = { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION },
+        slideMillis = POP_SLIDE_MS,
+        fadeMillis = POP_FADE_IN_MS,
+    )
+
+/** Pop-style exit back to the album: playback slides aside and fades out. */
+private fun overlayPopExit(): ExitTransition =
+    slideOutHorizontally(
+        animationSpec = tween(ALBUM_POP_SLIDE_MS, easing = FastOutSlowInEasing),
+        targetOffsetX = { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION },
+    ) + fadeOut(
+        animationSpec = tween(
+            ALBUM_POP_FADE_OUT_MS,
+            delayMillis = ALBUM_POP_FADE_DELAY_MS,
+            easing = FastOutLinearInEasing,
+        ),
+    )
 
 /**
  * Bottom chrome slot: the Mini Player above the bottom navigation bar.
@@ -578,13 +793,23 @@ internal fun RetainedTabLayout(
  * to make overlapping screens opaque.
  */
 @Composable
-private fun DestinationSurface(content: @Composable () -> Unit) {
+private fun DestinationSurface(
+    bottomInset: Dp = 0.dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        content()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = bottomInset),
+        ) {
+            content()
+        }
     }
 }
 
@@ -647,6 +872,15 @@ private const val NAVIGATION_FADE_OUT_MS = 160
 private const val POP_SLIDE_MS = 220
 private const val POP_FADE_IN_MS = 160
 private const val POP_FADE_OUT_MS = 140
+
+/**
+ * Slightly longer Back motion when leaving playback for an album screen: the
+ * opaque album slides in underneath while the playback screen stays visible
+ * during the slide and fades out across it.
+ */
+private const val ALBUM_POP_SLIDE_MS = 320
+private const val ALBUM_POP_FADE_OUT_MS = 300
+private const val ALBUM_POP_FADE_DELAY_MS = 20
 
 /**
  * Duration of the bottom chrome's own come-and-go animation.

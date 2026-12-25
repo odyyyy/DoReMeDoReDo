@@ -1,7 +1,5 @@
 package com.example.musicplayer.presentation.album
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -90,15 +88,16 @@ fun AlbumScreen(
             Spacer(modifier = Modifier.height(8.dp))
         }
 
-        Crossfade(
-            targetState = uiState,
-            animationSpec = tween(200),
-            label = "AlbumStateCrossfade",
+        // Rendered directly instead of through Crossfade: the state is already
+        // warm when returning from Now Playing, and an extra animated wrapper
+        // started a transition (and a second content frame) during the Back
+        // navigation animation.
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-        ) { state ->
-            when (state) {
+        ) {
+            when (val state = uiState) {
                 is AlbumUiState.Loading -> Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
