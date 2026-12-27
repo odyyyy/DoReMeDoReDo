@@ -156,7 +156,7 @@ private fun AudioSettingsCard(
                     color = colors.onSurface,
                 )
                 Text(
-                    text = "Equalize volume level across all tracks",
+                    text = "Balance playback volume using loudness tags",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )

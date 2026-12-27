@@ -6,7 +6,6 @@ import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Metadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
@@ -128,14 +127,14 @@ class PlaybackService : MediaSessionService() {
                 normalizer.onAudioSessionIdChanged(audioSessionId)
             }
 
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                normalizer.onMediaItemTransition(mediaItem)
-            }
-
-            override fun onMetadata(metadata: Metadata) {
-                normalizer.onMetadata(metadata)
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_TRACKS_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                    normalizer.onTracksChanged(player.currentTracks)
+                }
             }
         })
+
+        normalizer.onAudioSessionIdChanged(player.audioSessionId)
 
         val job = SupervisorJob()
         serviceJob = job

@@ -1,6 +1,11 @@
 package com.example.musicplayer.player
 
+import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.Metadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.Tracks
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
@@ -31,6 +36,16 @@ class VolumeNormalizerTest {
         } as Player
     }
 
+    private fun selectedAudioTracks(metadata: Metadata? = null): Tracks {
+        val format = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_MPEG)
+            .setMetadata(metadata)
+            .build()
+        return Tracks(
+            listOf(Tracks.Group(TrackGroup(format), false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(true))),
+        )
+    }
+
     @Test
     fun appliesAttenuatedVolumeForLoudTrack() {
         var lastVolume = 1.0f
@@ -41,14 +56,14 @@ class VolumeNormalizerTest {
             TextInformationFrame("TXXX", "REPLAYGAIN_TRACK_GAIN", listOf("-6.0 dB")),
         )
 
-        normalizer.onMetadata(metadata)
+        normalizer.onTracksChanged(selectedAudioTracks(metadata))
 
         // 10^(-6/20) = ~0.501
         assertEquals(0.5011872f, lastVolume, 0.01f)
     }
 
     @Test
-    fun appliesFullVolumeForQuietTrackWithBoost() {
+    fun assumesNoHeadroomWhenPeakIsMissing() {
         var lastVolume = 1.0f
         val player = createTestPlayer { lastVolume = it }
         val normalizer = VolumeNormalizer(player)
@@ -57,8 +72,28 @@ class VolumeNormalizerTest {
             TextInformationFrame("TXXX", "REPLAYGAIN_TRACK_GAIN", listOf("+3.0 dB")),
         )
 
-        normalizer.onMetadata(metadata)
+        normalizer.onTracksChanged(selectedAudioTracks(metadata))
 
+        assertEquals(1.0f, lastVolume, 0.001f)
+    }
+
+    @Test
+    fun capsBoostAtTheReportedPeak() {
+        assertEquals(1.9382f, normalizationGainDb(ReplayGainInfo(6f, 0.8f)), 0.001f)
+        assertEquals(3f, normalizationGainDb(ReplayGainInfo(3f, 0.5f)), 0.001f)
+    }
+
+    @Test
+    fun resetsVolumeWhenTheSelectedTrackHasNoTags() {
+        var lastVolume = 1.0f
+        val normalizer = VolumeNormalizer(createTestPlayer { lastVolume = it })
+
+        normalizer.onTracksChanged(selectedAudioTracks(Metadata(
+            TextInformationFrame("TXXX", "REPLAYGAIN_TRACK_GAIN", listOf("-6.0 dB")),
+        )))
+        assertTrue(lastVolume < 1.0f)
+
+        normalizer.onTracksChanged(selectedAudioTracks())
         assertEquals(1.0f, lastVolume, 0.001f)
     }
 
@@ -72,10 +107,13 @@ class VolumeNormalizerTest {
             TextInformationFrame("TXXX", "REPLAYGAIN_TRACK_GAIN", listOf("-10.0 dB")),
         )
 
-        normalizer.onMetadata(metadata)
+        normalizer.onTracksChanged(selectedAudioTracks(metadata))
         assertTrue(lastVolume < 1.0f)
 
         normalizer.isEnabled = false
         assertEquals(1.0f, lastVolume, 0.001f)
+
+        normalizer.isEnabled = true
+        assertEquals(0.3162f, lastVolume, 0.001f)
     }
 }

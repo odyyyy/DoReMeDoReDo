@@ -3,6 +3,7 @@ package com.example.musicplayer.player
 import androidx.media3.common.Metadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.metadata.id3.CommentFrame
+import androidx.media3.extractor.metadata.id3.InternalFrame
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import org.junit.Assert.assertEquals
@@ -19,6 +20,8 @@ class ReplayGainParserTest {
         assertEquals(2.1f, ReplayGainParser.parseGainDb("+2.1 dB")!!, 0.001f)
         assertEquals(-4.5f, ReplayGainParser.parseGainDb("-4.5")!!, 0.001f)
         assertNull(ReplayGainParser.parseGainDb("invalid"))
+        assertNull(ReplayGainParser.parseGainDb("NaN dB"))
+        assertNull(ReplayGainParser.parsePeak("Infinity"))
     }
 
     @Test
@@ -65,5 +68,26 @@ class ReplayGainParserTest {
         val info = ReplayGainParser.parse(metadata)
         assertNotNull(info.gainDb)
         assertEquals(-0.7188f, info.gainDb!!, 0.01f)
+    }
+
+    @Test
+    fun parse_pairsAlbumGainWithAlbumPeakAndIgnoresInvalidDuplicates() {
+        val metadata = Metadata(
+            VorbisComment("REPLAYGAIN_ALBUM_GAIN", "+5 dB"),
+            VorbisComment("REPLAYGAIN_ALBUM_GAIN", "NaN"),
+            VorbisComment("REPLAYGAIN_ALBUM_PEAK", "0.9"),
+            VorbisComment("REPLAYGAIN_TRACK_PEAK", "0.5"),
+        )
+
+        assertEquals(ReplayGainInfo(5f, 0.9f), ReplayGainParser.parse(metadata))
+    }
+
+    @Test
+    fun parse_readsITunNormFromMp4FreeformMetadata() {
+        val metadata = Metadata(
+            InternalFrame("com.apple.iTunes", "iTunNORM", "0000049C 0000049C 0000185C 0000185C 0002A3C0 0002A3C0 00007FFF 00007FFF 0002A3C0 0002A3C0"),
+        )
+
+        assertEquals(-0.7188f, ReplayGainParser.parse(metadata).gainDb!!, 0.01f)
     }
 }

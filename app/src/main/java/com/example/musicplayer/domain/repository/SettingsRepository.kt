@@ -7,10 +7,7 @@ import kotlinx.coroutines.flow.Flow
  * Repository for managing application playback and general settings.
  */
 interface SettingsRepository {
-    /**
-     * Observable state indicating whether volume normalization (equal volume balance
-     * across all tracks) is enabled.
-     */
+    /** Whether playback applies volume adjustments from loudness tags. */
     val isVolumeNormalizationEnabled: Flow<Boolean>
 
     /**

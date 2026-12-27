@@ -3,143 +3,81 @@ package com.example.musicplayer.player
 import android.media.audiofx.LoudnessEnhancer
 import android.util.Log
 import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Metadata
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import kotlin.math.log10
 import kotlin.math.pow
 
-/**
- * Normalizes audio volume across playback items to maintain a consistent volume balance.
- *
- * Integrates ReplayGain (ID3/Vorbis tags, R128, iTunNORM) with Android's [LoudnessEnhancer]
- * audio effect on the player's audio session ID. When a track carries ReplayGain metadata,
- * player volume and target gain are dynamically adjusted to target standard loudness (-14 LUFS / 89 dB SPL).
- * For tracks without metadata, [LoudnessEnhancer] provides fallback loudness leveling.
- */
+/** Applies gain from the selected audio format's loudness tags. */
 @UnstableApi
 class VolumeNormalizer(
     private val player: Player,
 ) {
     private companion object {
         private const val TAG = "VolumeNormalizer"
-        /** Default target gain (+2.5 dB in mB) for tracks without ReplayGain tags. */
-        private const val DEFAULT_TARGET_GAIN_MB = 250
     }
 
     var isEnabled: Boolean = true
         set(value) {
+            if (field == value) return
             field = value
             applyNormalizerState()
         }
 
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var currentSessionId: Int = C.AUDIO_SESSION_ID_UNSET
-    private var currentReplayGain: ReplayGainInfo? = null
+    private var gainDb: Float = 0f
 
-    /**
-     * Updates the audio session ID when ExoPlayer notifies an audio session ID change.
-     */
     fun onAudioSessionIdChanged(audioSessionId: Int) {
         if (currentSessionId == audioSessionId) return
         currentSessionId = audioSessionId
-        setupLoudnessEnhancer(audioSessionId)
-    }
-
-    /**
-     * Resets item-specific metadata state on track transition.
-     */
-    fun onMediaItemTransition(mediaItem: MediaItem?) {
-        currentReplayGain = null
+        release()
+        if (audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+            loudnessEnhancer = runCatching { LoudnessEnhancer(audioSessionId) }
+                .onFailure { Log.w(TAG, "Could not create loudness effect", it) }
+                .getOrNull()
+        }
         applyNormalizerState()
     }
 
-    /**
-     * Parses metadata emitted during playback and applies volume normalization.
-     */
-    fun onMetadata(metadata: Metadata) {
-        val parsed = ReplayGainParser.parse(metadata)
-        if (parsed.gainDb != null || parsed.peak != null) {
-            currentReplayGain = parsed
-            applyNormalizerState()
+    fun onTracksChanged(tracks: Tracks) {
+        val audioGroup = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+        val selectedIndex = audioGroup?.let { group ->
+            (0 until group.length).firstOrNull { group.isTrackSelected(it) }
         }
-    }
-
-    private fun setupLoudnessEnhancer(audioSessionId: Int) {
-        releaseLoudnessEnhancer()
-        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return
-
-        runCatching {
-            val enhancer = LoudnessEnhancer(audioSessionId)
-            enhancer.enabled = isEnabled
-            loudnessEnhancer = enhancer
-            applyNormalizerState()
-        }.onFailure { e ->
-            Log.w(TAG, "LoudnessEnhancer initialization failed: ${e.message}")
-            loudnessEnhancer = null
-        }
+        val metadata = selectedIndex?.let { audioGroup.getTrackFormat(it).metadata }
+        val newGainDb = normalizationGainDb(metadata?.let(ReplayGainParser::parse))
+        if (gainDb == newGainDb) return
+        gainDb = newGainDb
+        applyNormalizerState()
     }
 
     private fun applyNormalizerState() {
-        val enhancer = loudnessEnhancer
+        val effectiveGainDb = if (isEnabled) gainDb else 0f
+        player.volume = 10f.pow(effectiveGainDb.coerceAtMost(0f) / 20f)
 
-        if (!isEnabled) {
-            runCatching { enhancer?.enabled = false }
-            player.volume = 1.0f
-            return
-        }
-
-        val gainInfo = currentReplayGain
-        if (gainInfo?.gainDb != null) {
-            val gainDb = gainInfo.gainDb
-            val peak = gainInfo.peak ?: 1.0f
-
-            // Calculate linear gain multiplier: 10^(gainDb / 20)
-            val rawLinearGain = 10.0f.pow(gainDb / 20.0f)
-            val maxLinear = if (peak > 0f) 1.0f / peak else 1.0f
-            val targetLinear = minOf(rawLinearGain, maxLinear)
-
-            if (targetLinear <= 1.0f) {
-                // Attenuate loud track via player volume
-                player.volume = targetLinear.coerceIn(0.05f, 1.0f)
-                runCatching {
-                    enhancer?.setTargetGain(0)
-                    enhancer?.enabled = true
-                }
-            } else {
-                // Boost quiet track up to 1.0, and pass remaining gain to LoudnessEnhancer
-                player.volume = 1.0f
-                val extraGainDb = gainDb.coerceAtLeast(0f)
-                val gainmB = (extraGainDb * 100f).toInt()
-                runCatching {
-                    enhancer?.setTargetGain(gainmB)
-                    enhancer?.enabled = true
-                }
-            }
-        } else {
-            // Fallback for tracks without ReplayGain tags
-            player.volume = 1.0f
-            runCatching {
-                enhancer?.setTargetGain(DEFAULT_TARGET_GAIN_MB)
-                enhancer?.enabled = true
-            }
-        }
+        val enhancer = loudnessEnhancer ?: return
+        // Round boosts toward zero so the effect never exceeds the peak limit.
+        val boostMb = (effectiveGainDb.coerceAtLeast(0f) * 100f).toInt()
+        runCatching {
+            if (boostMb > 0) enhancer.setTargetGain(boostMb)
+            val status = enhancer.setEnabled(boostMb > 0)
+            if (status != LoudnessEnhancer.SUCCESS) Log.w(TAG, "Could not set loudness effect state: $status")
+        }.onFailure { Log.w(TAG, "Could not apply loudness effect", it) }
     }
 
-    /**
-     * Releases any active AudioFX resources.
-     */
     fun release() {
-        releaseLoudnessEnhancer()
-    }
-
-    private fun releaseLoudnessEnhancer() {
-        loudnessEnhancer?.let { enhancer ->
-            runCatching {
-                enhancer.enabled = false
-                enhancer.release()
-            }
-        }
+        val enhancer = loudnessEnhancer ?: return
         loudnessEnhancer = null
+        runCatching { enhancer.release() }
+            .onFailure { Log.w(TAG, "Could not release loudness effect", it) }
     }
+}
+
+internal fun normalizationGainDb(info: ReplayGainInfo?): Float {
+    val gainDb = info?.gainDb?.takeIf { it.isFinite() } ?: return 0f
+    // Assume full-scale peaks when the file does not report headroom.
+    val peak = info.peak?.takeIf { it.isFinite() && it > 0f } ?: 1f
+    return minOf(gainDb, -20f * log10(peak))
 }
