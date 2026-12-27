@@ -2638,3 +2638,32 @@ Remove the stutter and flash that occurred only when returning from the playback
 - `./gradlew :app:assembleDebug` -> BUILD SUCCESSFUL.
 - Emulator API 37 reproduction with a 5-track Music folder: frame captures before the fix showed Now Playing's artwork and controls jumping upward on the first Back frame; after the fix the same capture shows Now Playing keeping its full size while the Mini Player appears, followed by the album at its final padded layout.
 - `./gradlew :app:testDebugUnitTest :app:assembleDebug :app:compileDebugAndroidTestKotlin` -> BUILD SUCCESSFUL.
+
+## Task 44 — Fix playback volume normalization
+
+**Status:** DONE
+
+- Read loudness tags from the selected Media3 audio format and refresh gain when the selected track or queue item changes.
+- Limit boosts using the reported peak. Use unity gain when tags are missing and assume full-scale peaks when peak metadata is missing.
+- Pair album gain with album peak, ignore malformed values, and parse MP4 freeform loudness tags directly.
+- Verify selected-track metadata, attenuation, peak limits, reset behavior, and the normalization toggle with unit tests.
+
+`./gradlew :app:testDebugUnitTest :app:assembleDebug` passed. Live audio output was not measured.
+
+## Task 45 — Reduce the delay when opening album tracks and Queue
+
+**Status:** Implemented and functionally tested
+
+- The album grid and details share an unfiltered index prepared on a worker thread. It retains ordered track and row references, reusing the Tracks projection. Selecting a grid card now looks up the prepared album without another Room query. A direct album link before the grid has loaded starts the index on demand.
+- Queue collects a single player snapshot. Row shifts and translation layers are created during reordering only. The format label uses a background instead of a separate Surface.
+- Album and Queue pushes use a 180 ms slide and 100 ms fade, including when leaving the Now Playing overlay. Back timings are unchanged.
+- Debug app and Android test assemblies passed. All 152 unit tests and 20 focused API 37 emulator tests passed. Coverage includes 10,003 library tracks, first album layout, album removal after rescan, queue positioning and long-press reorder.
+- Checked the empty Queue from Tracks. Release tap-to-content latency has not been measured.
+
+## Task 46 — Slide into album details and Queue
+
+**Status:** Implemented
+
+- Both lists enter from the right over the full screen width in 220 ms without fading. The previous screen shifts slightly left underneath. The Now Playing overlay moves fully offscreen because it draws above the incoming list.
+- Back transitions and the prepared list data from Task 45 are unchanged.
+- Debug assembly, Android test compilation and all 152 unit tests passed. The new motion has not been visually verified.

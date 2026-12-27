@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -156,9 +155,8 @@ fun QueueScreen(
     modifier: Modifier = Modifier,
     viewModel: QueueViewModel = hiltViewModel(),
 ) {
-    val queue by viewModel.queue.collectAsStateWithLifecycle()
-    val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
-    val shuffleModeEnabled by viewModel.shuffleModeEnabled.collectAsStateWithLifecycle()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val (queue, isPlaying, shuffleModeEnabled) = state
     val listState = rememberQueueListState(queue)
 
     // Stable action wrappers: method references allocate on every composition,
@@ -287,7 +285,7 @@ private fun QueueTopBar(
 }
 
 @Composable
-private fun QueueList(
+internal fun QueueList(
     queue: PlaybackQueue,
     listState: androidx.compose.foundation.lazy.LazyListState,
     isPlaying: Boolean,
@@ -334,10 +332,11 @@ private fun QueueList(
 
     // Only reachable when the player refuses the move; a completed move changes
     // the item list and clears the arrangement on its own.
-    LaunchedEffect(settling) {
-        if (!settling) return@LaunchedEffect
-        delay(QUEUE_DRAG_SETTLE_MS)
-        resetDrag()
+    if (settling) {
+        LaunchedEffect(Unit) {
+            delay(QUEUE_DRAG_SETTLE_MS)
+            resetDrag()
+        }
     }
 
     LazyColumn(
@@ -356,20 +355,24 @@ private fun QueueList(
             val handleSelect = remember(index, onSelect) { { onSelect(index) } }
             val handleRemove = remember(index, onRemove) { { onRemove(index) } }
 
-            // Rows between the dragged row and the live drop target step one
-            // slot towards the gap the finger opens, so the list re-arranges
-            // while the row is still being held instead of only on release.
-            val shiftTarget = when {
-                !dragActive || index == dragFrom -> 0f
-                index > dragFrom && index <= dragTo -> -rowPitchPx
-                index >= dragTo && index < dragFrom -> rowPitchPx
-                else -> 0f
+            // Idle rows have no animation coroutine or extra translation layer.
+            val dragModifier = when {
+                !dragActive -> Modifier
+                isDragged -> Modifier.zIndex(1f).graphicsLayer { translationY = dragOffsetY }
+                else -> {
+                    val shiftTarget = when {
+                        index > dragFrom && index <= dragTo -> -rowPitchPx
+                        index >= dragTo && index < dragFrom -> rowPitchPx
+                        else -> 0f
+                    }
+                    val shift by animateFloatAsState(
+                        targetValue = shiftTarget,
+                        animationSpec = tween(QUEUE_ROW_SHIFT_MS),
+                        label = "queueRowShift",
+                    )
+                    Modifier.graphicsLayer { translationY = shift }
+                }
             }
-            val animatedShift by animateFloatAsState(
-                targetValue = shiftTarget,
-                animationSpec = tween(QUEUE_ROW_SHIFT_MS),
-                label = "queueRowShift",
-            )
 
             QueueRow(
                 item = item,
@@ -383,19 +386,7 @@ private fun QueueList(
                 onSelect = handleSelect,
                 onRemove = handleRemove,
                 modifier = Modifier
-                    .zIndex(if (isDragged) 1f else 0f)
-                    .graphicsLayer {
-                        // Deferred reads: a drag frame re-records one small layer
-                        // instead of recomposing the rows. Once the player's own
-                        // order arrives the shift is dropped instantly, because
-                        // the row already sits in its new slot.
-                        translationY = when {
-                            isDragged -> dragOffsetY
-                            dragActive -> animatedShift
-                            else -> 0f
-                        }
-                    }
-                    .pointerInput(items.size, index, canReorder) {
+                    .pointerInput(items.size, index, canReorder, rowPitchPx) {
                         if (!canReorder) return@pointerInput
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
@@ -436,7 +427,8 @@ private fun QueueList(
                             },
                             onDragCancel = { resetDrag() },
                         )
-                    },
+                    }
+                    .then(dragModifier),
             )
         }
     }
@@ -515,18 +507,15 @@ private fun QueueRow(
 
                 Spacer(modifier = Modifier.width(6.dp))
 
-                Surface(
-                    color = style.badgeBackground,
-                    shape = FormatBadgeShape,
-                ) {
-                    Text(
-                        text = format,
-                        style = style.badgeStyle,
-                        fontWeight = FontWeight.Bold,
-                        color = style.accentColor,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
-                }
+                Text(
+                    text = format,
+                    style = style.badgeStyle,
+                    fontWeight = FontWeight.Bold,
+                    color = style.accentColor,
+                    modifier = Modifier
+                        .background(style.badgeBackground, FormatBadgeShape)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
             }
 
             if (!item.artist.isNullOrBlank()) {

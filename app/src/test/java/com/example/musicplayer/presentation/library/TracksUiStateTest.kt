@@ -2,6 +2,9 @@ package com.example.musicplayer.presentation.library
 
 import com.example.musicplayer.domain.model.Track
 import com.example.musicplayer.domain.model.TrackSort
+import com.example.musicplayer.domain.usecase.indexAlbums
+import com.example.musicplayer.presentation.album.AlbumIndex
+import com.example.musicplayer.presentation.album.AlbumUiState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
@@ -37,6 +40,30 @@ class TracksUiStateTest {
         artworkUri = null,
         dateAdded = 0L,
     )
+
+    @Test
+    fun `opening an album reuses ordered rows from the unfiltered library until a rescan`() {
+        val tracks = listOf(
+            track("a", "Alpha", 2_000).copy(trackNumber = 2, album = " ALBUM "),
+            track("b", "Beta", 3_000).copy(trackNumber = 1, artworkUri = "cover"),
+            track("c", "Gamma").copy(albumId = "tagged"),
+        ) + List(10_000) { track("other$it", "Song").copy(album = "Other") }
+        val library = TrackLibrary(tracks)
+        val index = AlbumIndex(library, indexAlbums(tracks))
+        val id = index.albums.single { it.trackCount == 2 }.id
+        val album = index[id] as AlbumUiState.Ready
+
+        assertSame(album, index[id])
+        assertEquals(listOf("b", "a"), album.tracks.map { it.uri })
+        assertSame(library.rowsFor(tracks)[1], album.rows.first())
+        assertEquals(5_000L, album.totalDurationMs)
+        assertEquals("cover", album.album.artworkUri)
+        assertEquals(1, (index["tagged"] as AlbumUiState.Ready).tracks.size)
+
+        val rescanned = tracks.drop(2)
+        val refreshed = AlbumIndex(TrackLibrary(rescanned), indexAlbums(rescanned))
+        assertSame(AlbumUiState.NotFound, refreshed[id])
+    }
 
     @Test
     fun `initial library appears without waiting for the search debounce`() = runTest {

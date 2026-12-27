@@ -20,6 +20,7 @@ import com.example.musicplayer.domain.usecase.ScanMusicFolderUseCase
 import com.example.musicplayer.domain.usecase.SetSelectedFolderUseCase
 import com.example.musicplayer.player.PlayerController
 import com.example.musicplayer.player.TrackArtwork
+import com.example.musicplayer.presentation.album.AlbumIndex
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
@@ -85,11 +87,16 @@ class LibraryViewModel @Inject constructor(
      * cache hands the current library to a screen that subscribes later (for
      * example when the user switches to the Albums tab).
      */
-    private val domainTracks: Flow<List<Track>> = getTracksUseCase().shareIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        replay = 1,
-    )
+    private val library = getTracksUseCase()
+        .map { TrackLibrary(it) }
+        .flowOn(Dispatchers.Default)
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
+
+    // Start grouping only when the grid or a direct album destination first needs it.
+    internal val albumIndex = library
+        .map { AlbumIndex(it, getAlbumsUseCase.details(it.tracks)) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     private val _tracksUiState = MutableStateFlow<TracksUiState>(TracksUiState.Loading)
 
@@ -97,7 +104,7 @@ class LibraryViewModel @Inject constructor(
 
     @OptIn(FlowPreview::class) // debounce() is still marked preview.
     val albumsUiState: StateFlow<AlbumsUiState> = combine(
-        getAlbumsUseCase(domainTracks),
+        albumIndex.filterNotNull().map { it.albums },
         // Same debounce as the track list: a keystroke must not re-filter and
         // re-emit the whole album grid. A blank query bypasses the debounce so
         // the initial grid appears immediately.
@@ -230,8 +237,8 @@ class LibraryViewModel @Inject constructor(
         tracksJob?.cancel()
         _tracksUiState.value = TracksUiState.Loading
         tracksJob = viewModelScope.launch {
-            buildTracksUiState(
-                tracks = domainTracks,
+            buildLibraryTracksUiState(
+                library = library,
                 searchQuery = _searchQuery,
                 sortSelection = _sortSelection,
             ).collect { state ->
@@ -439,7 +446,7 @@ class LibraryViewModel @Inject constructor(
     /**
      * Re-reads the freshly indexed artwork and hands it to the player.
      *
-     * This is a one-shot read instead of [domainTracks] on purpose: the shared
+     * This is a one-shot read instead of [library] on purpose: the shared
      * observation has a replay cache that may still hold pre-scan rows. Only an
      * active queue needs updating, so an idle player does no work at all.
      */

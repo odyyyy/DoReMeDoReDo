@@ -40,6 +40,7 @@ import com.example.musicplayer.presentation.components.PlaybackErrorBanner
 import com.example.musicplayer.presentation.components.TrackRow
 import com.example.musicplayer.presentation.components.formatDuration
 import com.example.musicplayer.presentation.components.rememberTrackRowStyle
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Album Details screen displaying an album's artwork, metadata, play action, and
@@ -48,12 +49,14 @@ import com.example.musicplayer.presentation.components.rememberTrackRowStyle
  * Selecting any track starts playback with this album's track list as the queue.
  */
 @Composable
-fun AlbumScreen(
+internal fun AlbumScreen(
+    albumIndex: StateFlow<AlbumIndex?>,
     onBackClicked: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: AlbumViewModel = hiltViewModel(),
 ) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val index by albumIndex.collectAsStateWithLifecycle()
+    val uiState = index?.get(viewModel.albumId) ?: AlbumUiState.Loading
     // Kept as a `State` object: it is read per row (through a derived value), so
     // a track change does not invalidate the album header or the whole screen.
     val playbackHighlight = viewModel.playbackHighlight.collectAsStateWithLifecycle()
@@ -64,7 +67,6 @@ fun AlbumScreen(
     val onTrackSelected = remember(viewModel) { viewModel::onTrackSelected }
     val onPlayNext = remember(viewModel) { viewModel::onPlayNext }
     val onAddToQueue = remember(viewModel) { viewModel::onAddToQueue }
-    val onPlayAlbum = remember(viewModel) { { viewModel.playAlbum() } }
     val onDismissPlaybackError = remember(viewModel) { viewModel::dismissPlaybackError }
     // Resolved once for the album's list instead of once per row.
     val rowStyle = rememberTrackRowStyle()
@@ -125,7 +127,7 @@ fun AlbumScreen(
                     AlbumHeader(
                         album = state.album,
                         totalDurationMs = state.totalDurationMs,
-                        onPlayClicked = onPlayAlbum,
+                        onPlayClicked = { onTrackSelected(state.tracks, 0) },
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
@@ -149,23 +151,15 @@ fun AlbumScreen(
                                     playbackHighlight.value?.takeIf { it.trackUri == row.uri }
                                 }
                             }
-                            val onClick = remember(index, onTrackSelected) {
-                                { onTrackSelected(index) }
-                            }
-                            val onPlayNextAction = remember(index, onPlayNext) {
-                                { onPlayNext(state.tracks[index]) }
-                            }
-                            val onAddToQueueAction = remember(index, onAddToQueue) {
-                                { onAddToQueue(state.tracks[index]) }
-                            }
+                            val track = state.tracks[index]
                             TrackRow(
                                 row = row,
                                 style = rowStyle,
                                 isCurrent = rowHighlight != null,
                                 isPlaying = rowHighlight?.isPlaying == true,
-                                onClick = onClick,
-                                onPlayNext = onPlayNextAction,
-                                onAddToQueue = onAddToQueueAction,
+                                onClick = { onTrackSelected(state.tracks, index) },
+                                onPlayNext = { onPlayNext(track) },
+                                onAddToQueue = { onAddToQueue(track) },
                             )
                         }
                     }

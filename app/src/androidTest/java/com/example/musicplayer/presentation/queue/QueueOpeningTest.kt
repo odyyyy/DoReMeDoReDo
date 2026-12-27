@@ -7,7 +7,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.musicplayer.player.PlaybackQueue
@@ -54,6 +57,33 @@ class QueueOpeningTest {
             queue.value = queue.value.withCurrentIndex(75)
         }
         composeRule.runOnIdle { assertEquals(60, listState.firstVisibleItemIndex) }
+    }
+
+    @Test
+    fun longPressCanMoveTheCurrentRowAfterOpening() {
+        var move: Pair<Int, Int>? = null
+        val snapshot = queueAt(70)
+        val queue = snapshot.copy(
+            items = snapshot.items.mapIndexed { i, item -> item.copy(title = "Track $i") },
+        )
+        composeRule.setContent {
+            QueueList(
+                queue = queue,
+                listState = rememberQueueListState(queue),
+                isPlaying = false,
+                canReorder = true,
+                onSelect = {},
+                onMove = { from, to -> move = from to to },
+                onRemove = {},
+            )
+        }
+        composeRule.onNodeWithText("Track 70").performTouchInput {
+            down(center)
+            advanceEventTime(800)
+            moveBy(Offset(0f, 74.dp.toPx()))
+            up()
+        }
+        composeRule.runOnIdle { assertEquals(70 to 71, move) }
     }
 
     private fun queueAt(index: Int): PlaybackQueue {

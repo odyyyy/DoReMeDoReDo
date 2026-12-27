@@ -23,19 +23,7 @@ class GetAlbumDetailUseCase @Inject constructor(
 ) {
     operator fun invoke(albumId: String): Flow<AlbumDetail?> =
         albumTracks(albumId)
-            .map { tracks ->
-                val first = tracks.firstOrNull() ?: return@map null
-                AlbumDetail(
-                    album = Album(
-                        id = albumId,
-                        title = first.album,
-                        artist = first.artist,
-                        trackCount = tracks.size,
-                        artworkUri = tracks.firstNotNullOfOrNull { it.artworkUri },
-                    ),
-                    tracks = tracks.sortedWith(albumTrackComparator),
-                )
-            }
+            .map { tracks -> tracks.toAlbumDetail(albumId) }
             // Filtering, grouping and ordering a large album must not block
             // the frame that shows the screen.
             .flowOn(Dispatchers.Default)
@@ -58,3 +46,17 @@ class GetAlbumDetailUseCase @Inject constructor(
 
 /** Separator used by `albumGroupingKey` when no tagged album ID exists. */
 private const val FALLBACK_KEY_SEPARATOR = '|'
+
+internal fun List<Track>.toAlbumDetail(albumId: String): AlbumDetail? {
+    val first = firstOrNull() ?: return null
+    return AlbumDetail(
+        album = Album(
+            id = albumId,
+            title = first.album,
+            artist = first.artist,
+            trackCount = size,
+            artworkUri = firstNotNullOfOrNull { it.artworkUri },
+        ),
+        tracks = sortedWith(albumTrackComparator),
+    )
+}

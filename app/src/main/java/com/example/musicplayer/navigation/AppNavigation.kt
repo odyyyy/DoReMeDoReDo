@@ -372,7 +372,7 @@ fun AppNavigation(
                 animationSpec = tween(
                     // Popping back to the home screen follows the shorter pop
                     // transition; pushing a detail screen keeps the push timing.
-                    durationMillis = if (onHome) POP_SLIDE_MS else NAVIGATION_SLIDE_MS,
+                    durationMillis = if (onHome) POP_SLIDE_MS else pushSlideMillis(currentRoute),
                     easing = FastOutSlowInEasing,
                 ),
                 label = "tabHostShift",
@@ -401,28 +401,32 @@ fun AppNavigation(
                 navController = navController,
                 startDestination = Routes.HOME,
                 modifier = Modifier.fillMaxSize(),
-                // Detail screens use one horizontal shared-axis motion in both
-                // directions: the arriving screen slides a fifth of the width
-                // and fades in, the leaving one slides back the other way and
-                // fades out slightly ahead of it. The home destination is empty
-                // and transparent, so its own motion is invisible; the tab host,
-                // which is not a destination, slides along with it (see the
-                // shift applied to [RetainedTabs] below).
+                // The list slides over the outgoing surface. HOME is transparent,
+                // so the retained tabs supply its background motion.
                 enterTransition = {
-                    navigationEnter(
-                        initialOffsetX = { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION },
-                    )
+                    if (isTrackList(targetState.destination.route)) {
+                        slideInHorizontally(
+                            animationSpec = tween(LIST_SLIDE_MS, easing = FastOutSlowInEasing),
+                            initialOffsetX = { width -> width },
+                        )
+                    } else {
+                        navigationEnter(
+                            initialOffsetX = { width -> width / NAVIGATION_SLIDE_FRACTION },
+                        )
+                    }
                 },
                 exitTransition = {
-                    navigationExit(
-                        targetOffsetX = { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION },
-                    )
+                    if (isTrackList(targetState.destination.route)) {
+                        slideOutHorizontally(
+                            animationSpec = tween(LIST_SLIDE_MS, easing = FastOutSlowInEasing),
+                            targetOffsetX = { width -> -width / NAVIGATION_SLIDE_FRACTION },
+                        )
+                    } else {
+                        navigationExit(
+                            targetOffsetX = { width -> -width / NAVIGATION_SLIDE_FRACTION },
+                        )
+                    }
                 },
-                // Popping is deliberately shorter than pushing. Back is the path
-                // that reveals a heavy list underneath the playback screen, and
-                // every frame of the transition draws both screens; a 300 ms
-                // cross-draw made it feel heavy. The shorter clock cuts the
-                // number of double-drawn frames without changing the motion.
                 popEnterTransition = {
                     if (targetState.destination.route == Routes.ALBUM_DETAIL) {
                         // Returning from playback to an album: the album sits
@@ -493,6 +497,7 @@ fun AppNavigation(
                 ) {
                     DestinationSurface(bottomInset = albumBottomInset) {
                         AlbumScreen(
+                            albumIndex = libraryViewModel.albumIndex,
                             onBackClicked = { navController.popBackStack() },
                         )
                     }
@@ -563,10 +568,12 @@ private fun overlayPushEnter(): EnterTransition =
         initialOffsetX = { fullWidth -> fullWidth / NAVIGATION_SLIDE_FRACTION },
     )
 
-/** Push-style exit when a Queue or another album is opened from the overlay. */
+// This overlay sits above the NavHost, so its trailing edge must travel
+// the full width together with the incoming list's leading edge.
 private fun overlayPushExit(): ExitTransition =
-    navigationExit(
-        targetOffsetX = { fullWidth -> -fullWidth / NAVIGATION_SLIDE_FRACTION },
+    slideOutHorizontally(
+        animationSpec = tween(LIST_SLIDE_MS, easing = FastOutSlowInEasing),
+        targetOffsetX = { width -> -width },
     )
 
 /** Pop-style entrance when returning to the overlay from Queue/another album. */
@@ -851,6 +858,14 @@ private fun navigationExit(
     ) + fadeOut(
         animationSpec = tween(fadeMillis, easing = FastOutLinearInEasing),
     )
+
+// Match both halves of a push, including the retained tabs and the album overlay.
+private const val LIST_SLIDE_MS = 220
+
+private fun isTrackList(route: String?) = route == Routes.ALBUM_DETAIL || route == Routes.QUEUE
+
+private fun pushSlideMillis(route: String?) =
+    if (isTrackList(route)) LIST_SLIDE_MS else NAVIGATION_SLIDE_MS
 
 /** Duration of the horizontal screen slide used for push navigation. */
 private const val NAVIGATION_SLIDE_MS = 300

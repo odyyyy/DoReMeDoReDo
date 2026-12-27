@@ -3,6 +3,7 @@ package com.example.musicplayer.presentation.queue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.musicplayer.player.PlaybackQueue
+import com.example.musicplayer.player.PlaybackState
 import com.example.musicplayer.player.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -11,6 +12,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+
+data class QueueUiState(
+    val queue: PlaybackQueue,
+    val isPlaying: Boolean,
+    val shuffleModeEnabled: Boolean,
+)
+
+internal fun PlaybackState.toQueueUiState() = QueueUiState(queue, isPlaying, shuffleModeEnabled)
 
 /**
  * ViewModel for the Queue screen.
@@ -25,37 +34,14 @@ class QueueViewModel @Inject constructor(
     private val playerController: PlayerController,
 ) : ViewModel() {
 
-    val queue: StateFlow<PlaybackQueue> = playerController.state
-        .map { it.queue }
+    // Subscribe once and keep the three fields from the same player snapshot.
+    val uiState: StateFlow<QueueUiState> = playerController.state
+        .map { it.toQueueUiState() }
         .distinctUntilChanged()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = playerController.state.value.queue,
-        )
-
-    /** True while the player is actively playing the current queue item. */
-    val isPlaying: StateFlow<Boolean> = playerController.state
-        .map { it.isPlaying }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = playerController.state.value.isPlaying,
-        )
-
-    /**
-     * True while Media3 shuffle mode is on. The queue is then displayed in
-     * shuffled traversal order, where drag reordering has no unambiguous
-     * target, so the screen disables reordering in that state.
-     */
-    val shuffleModeEnabled: StateFlow<Boolean> = playerController.state
-        .map { it.shuffleModeEnabled }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = playerController.state.value.shuffleModeEnabled,
+            initialValue = playerController.state.value.toQueueUiState(),
         )
 
     /** Jumps playback to the queue item at [index]. */

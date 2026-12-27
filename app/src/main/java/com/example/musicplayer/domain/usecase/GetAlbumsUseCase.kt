@@ -20,6 +20,8 @@ import javax.inject.Inject
 class GetAlbumsUseCase @Inject constructor(
     private val getTracksUseCase: GetTracksUseCase,
 ) {
+    internal fun details(tracks: List<Track>): List<AlbumDetail> = indexAlbums(tracks)
+
     /** Observes every album grouped from indexed tracks, sorted by title. */
     operator fun invoke(): Flow<List<Album>> = invoke(getTracksUseCase())
 
@@ -39,53 +41,14 @@ class GetAlbumsUseCase @Inject constructor(
             .flowOn(Dispatchers.Default)
 }
 
-/** Pure grouping helper for domain tracks into albums. */
-fun groupTracksIntoAlbums(tracks: List<Track>): List<Album> {
-    if (tracks.isEmpty()) return emptyList()
+/** Retain the grouped track references so opening a card needs no second query. */
+internal fun indexAlbums(tracks: List<Track>): List<AlbumDetail> =
+    tracks.groupBy { it.getAlbumGroupingKey() }
+        .mapNotNull { (id, members) -> members.toAlbumDetail(id) }
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.album.title })
 
-    // One pass with an accumulator instead of groupBy + a per-album
-    // mapNotNull list: grouping a 10,000-track library no longer allocates an
-    // intermediate track list per album and a list of artwork URIs per album.
-    val grouped = LinkedHashMap<String, AlbumAccumulator>(minOf(tracks.size, 512))
-    for (track in tracks) {
-        val key = track.getAlbumGroupingKey()
-        val existing = grouped[key]
-        if (existing == null) {
-            grouped[key] = AlbumAccumulator(
-                id = key,
-                title = track.album,
-                artist = track.artist,
-                trackCount = 1,
-                artworkUri = track.artworkUri,
-            )
-        } else {
-            existing.trackCount += 1
-            if (existing.artworkUri == null) existing.artworkUri = track.artworkUri
-        }
-    }
-
-    val albums = ArrayList<Album>(grouped.size)
-    for (accumulator in grouped.values) {
-        albums += Album(
-            id = accumulator.id,
-            title = accumulator.title,
-            artist = accumulator.artist,
-            trackCount = accumulator.trackCount,
-            artworkUri = accumulator.artworkUri,
-        )
-    }
-    albums.sortWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
-    return albums
-}
-
-/** Mutable album being accumulated during one grouping pass. */
-private class AlbumAccumulator(
-    val id: String,
-    val title: String,
-    val artist: String,
-    var trackCount: Int,
-    var artworkUri: String?,
-)
+fun groupTracksIntoAlbums(tracks: List<Track>): List<Album> =
+    indexAlbums(tracks).map { it.album }
 
 /** Determines the stable grouping key for a track. */
 fun Track.getAlbumGroupingKey(): String = albumGroupingKey(albumId, album, artist)
