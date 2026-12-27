@@ -42,6 +42,25 @@ class TracksUiStateTest {
     )
 
     @Test
+    fun `large library formats only requested rows and shares them across lists`() {
+        val reads = mutableListOf<Int>()
+        val tracks = object : AbstractList<Track>() {
+            override val size = 10_000
+            override fun get(index: Int): Track {
+                reads.add(index)
+                return track("uri://$index", "Song $index")
+            }
+        }
+        val library = TrackLibrary(tracks)
+        val rows = library.rowsFor(tracks)
+        assertEquals(10_000, rows.size)
+        assertTrue(reads.isEmpty())
+        val last = rows.last()
+        assertEquals(listOf(9_999), reads)
+        assertSame(last, library.rowsFor(listOf(tracks.last())).first())
+    }
+
+    @Test
     fun `opening an album reuses ordered rows from the unfiltered library until a rescan`() {
         val tracks = listOf(
             track("a", "Alpha", 2_000).copy(trackNumber = 2, album = " ALBUM "),

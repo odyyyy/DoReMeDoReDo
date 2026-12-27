@@ -1,8 +1,8 @@
 package com.example.musicplayer.presentation.library
 
 import com.example.musicplayer.data.scanner.ScanPersistence
-import com.example.musicplayer.data.scanner.ScanResult
 import com.example.musicplayer.data.scanner.ScanState
+import com.example.musicplayer.data.scanner.ScanSummary
 import com.example.musicplayer.domain.model.SelectedFolder
 
 /**
@@ -28,13 +28,13 @@ sealed interface LibraryUiState {
      * really running - including after ViewModel recreation.
      *
      * @property scanState State of the scan belonging to [folder].
-     * @property lastScanResult Result of the previous completed scan, kept
+     * @property lastScanSummary Result of the previous completed scan, kept
      *   visible while a rescan is running.
      */
     data class Ready(
         val folder: SelectedFolder,
         val scanState: ScanState = ScanState.Idle,
-        val lastScanResult: ScanResult.Success? = null,
+        val lastScanSummary: ScanSummary? = null,
     ) : LibraryUiState {
 
         val isScanning: Boolean
@@ -45,8 +45,8 @@ sealed interface LibraryUiState {
             get() = scanState as? ScanState.Failed
 
         /** Newest completed scan for this folder, if any. */
-        val scanResult: ScanResult.Success?
-            get() = (scanState as? ScanState.Completed)?.scanResult ?: lastScanResult
+        val scanSummary: ScanSummary?
+            get() = (scanState as? ScanState.Completed)?.summary ?: lastScanSummary
 
         /** How the last completed scan changed the persisted library. */
         val persistence: ScanPersistence?

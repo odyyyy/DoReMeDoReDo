@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -45,8 +46,9 @@ class ScanStatusRepositoryImpl @Inject constructor(
                 null
             }
         }
-        .flowOn(ioDispatcher)
         .catch { emit(null) }
+        .distinctUntilChanged()
+        .flowOn(ioDispatcher)
 
     override suspend fun markCompleted(folderUri: String, completedAt: Long) {
         dataStore.edit { prefs ->

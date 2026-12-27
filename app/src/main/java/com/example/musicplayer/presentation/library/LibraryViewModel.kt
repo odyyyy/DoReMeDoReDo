@@ -1,16 +1,18 @@
 package com.example.musicplayer.presentation.library
 
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.data.scanner.ScanOutcome
-import com.example.musicplayer.data.scanner.ScanResult
 import com.example.musicplayer.data.scanner.ScanState
+import com.example.musicplayer.data.scanner.ScanSummary
 import com.example.musicplayer.domain.model.CompletedScan
 import com.example.musicplayer.domain.model.SelectedFolder
 import com.example.musicplayer.domain.model.Track
 import com.example.musicplayer.domain.model.TrackSort
+import com.example.musicplayer.domain.repository.FolderRepository
 import com.example.musicplayer.domain.repository.ScanStatusRepository
 import com.example.musicplayer.domain.repository.SettingsRepository
 import com.example.musicplayer.domain.usecase.GetAlbumsUseCase
@@ -19,9 +21,9 @@ import com.example.musicplayer.domain.usecase.GetTracksUseCase
 import com.example.musicplayer.domain.usecase.ScanMusicFolderUseCase
 import com.example.musicplayer.domain.usecase.SetSelectedFolderUseCase
 import com.example.musicplayer.player.PlayerController
-import com.example.musicplayer.player.TrackArtwork
 import com.example.musicplayer.presentation.album.AlbumIndex
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -35,11 +37,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
@@ -52,6 +56,7 @@ class LibraryViewModel @Inject constructor(
     private val setSelectedFolderUseCase: SetSelectedFolderUseCase,
     private val scanMusicFolderUseCase: ScanMusicFolderUseCase,
     private val scanStatusRepository: ScanStatusRepository,
+    private val folderRepository: FolderRepository,
     private val getTracksUseCase: GetTracksUseCase,
     private val getAlbumsUseCase: GetAlbumsUseCase,
     private val playerController: PlayerController,
@@ -340,7 +345,7 @@ class LibraryViewModel @Inject constructor(
             _uiState.value = LibraryUiState.Ready(
                 folder = folder,
                 scanState = scanState,
-                lastScanResult = retainedScanResult(folder),
+                lastScanSummary = retainedScanSummary(folder),
             )
             return
         }
@@ -352,7 +357,6 @@ class LibraryViewModel @Inject constructor(
             _uiState.value = LibraryUiState.Ready(
                 folder = folder,
                 scanState = ScanState.Idle,
-                lastScanResult = null,
             )
             // Artwork is stored in app-private space that auto backup excludes,
             // while the database itself is backed up. A restore therefore leaves
@@ -361,6 +365,9 @@ class LibraryViewModel @Inject constructor(
             // affected tracks, instead of showing placeholders until the user
             // finds Rescan.
             if (!artworkRepairChecked) {
+                // Let Room deliver the initial list before querying cover references.
+                // A folder change cancels this wait through collectLatest.
+                tracksUiState.first { it is TracksUiState.Ready }
                 artworkRepairChecked = true
                 if (scanMusicFolderUseCase.hasMissingArtwork()) {
                     startScan(folder)
@@ -374,7 +381,6 @@ class LibraryViewModel @Inject constructor(
         _uiState.value = LibraryUiState.Ready(
             folder = folder,
             scanState = ScanState.Scanning(folder.uri),
-            lastScanResult = null,
         )
         startScan(folder)
     }
@@ -383,10 +389,10 @@ class LibraryViewModel @Inject constructor(
      * Keeps the previous completed scan visible while a rescan of the same
      * folder is running; results from another folder are never carried over.
      */
-    private fun retainedScanResult(folder: SelectedFolder): ScanResult.Success? {
+    private fun retainedScanSummary(folder: SelectedFolder): ScanSummary? {
         val current = _uiState.value as? LibraryUiState.Ready ?: return null
         if (current.folder.uri != folder.uri) return null
-        return current.scanResult
+        return current.scanSummary
     }
 
     /**
@@ -408,7 +414,10 @@ class LibraryViewModel @Inject constructor(
                     // artwork overlay now. Failed scans leave the indexed
                     // library untouched and therefore need no refresh.
                     if (outcome.state is ScanState.Completed) {
-                        refreshQueueArtwork()
+                        queueArtworkRefresh?.cancel()
+                        queueArtworkRefresh = viewModelScope.launch { refreshQueueArtwork() }
+                    } else if (outcome.state is ScanState.Failed) {
+                        folderRepository.refreshSelectedFolderAccess()
                     }
                     if (announceResult) announceScanResult(outcome.state)
                 }
@@ -443,6 +452,8 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    private var queueArtworkRefresh: Job? = null
+
     /**
      * Re-reads the freshly indexed artwork and hands it to the player.
      *
@@ -451,14 +462,23 @@ class LibraryViewModel @Inject constructor(
      * active queue needs updating, so an idle player does no work at all.
      */
     private suspend fun refreshQueueArtwork() {
-        if (playerController.state.value.queue.items.isEmpty()) return
-        val artworkByUri = getTracksUseCase.currentTracks().associate { track ->
-            track.uri to TrackArtwork(
-                artworkUri = track.artworkUri,
-                fullArtworkUri = track.fullArtworkUri,
-            )
+        while (true) {
+            val items = playerController.state.value.queue.items
+            if (items.isEmpty()) return
+            val artworkByUri = try {
+                withContext(Dispatchers.Default) {
+                    val mediaIds = items.mapTo(HashSet()) { it.mediaId }
+                    getTracksUseCase.currentArtwork(mediaIds)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("LibraryViewModel", "Could not refresh queue artwork", e)
+                return
+            }
+            // Re-read for the new queue if it changed while Room was queried.
+            if (playerController.updateQueueArtwork(items, artworkByUri)) return
         }
-        playerController.updateQueueArtwork(artworkByUri)
     }
 
     fun onFolderSelected(uri: Uri) {

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * UI state of the Tracks list, kept separate from the folder/scan lifecycle
@@ -40,8 +41,8 @@ sealed interface TracksUiState {
      *
      * @property tracks Result of filtering + sorting, used as the playback queue
      *   when a row is tapped. Never read by the list itself.
-     * @property rows Display models of [tracks], in the same order: the list
-     *   draws these directly, so a visible row does no string work.
+     * @property rows Display models of [tracks], in the same order: formatted once
+     *   on first access and reused across searches, sorts and album views.
      * @property totalTracks Size of the whole indexed library.
      * @property query Debounced search input the list was filtered with.
      * @property sort Active sort order.
@@ -93,9 +94,8 @@ data class TrackSortSelection(
  *   initial library appears without waiting.
  * - Explicit [sortSelection] changes apply immediately (the debounce only gates
  *   the query stage of the `combine`).
- * - Filtering, sorting, and the row projections (format badge, duration label)
- *   run on [dispatcher] rather than the main thread; a failing source is
- *   surfaced as [TracksUiState.Error] instead of crashing the stream.
+ * - Filtering and sorting run on [dispatcher]. Row labels are cached on demand.
+ *   A failing source is surfaced as [TracksUiState.Error].
  */
 @OptIn(FlowPreview::class) // debounce() is still marked preview.
 fun buildTracksUiState(
@@ -158,11 +158,17 @@ fun buildTracksUiState(
     dispatcher = dispatcher,
 )
 
-/** One immutable row projection per library emission, shared by Tracks and album details. */
+/** Share only requested rows across the lists backed by this library snapshot. */
 internal class TrackLibrary(val tracks: List<Track>) {
-    private val rows = tracks.map { it.toTrackRowUi() }
-    private val rowsByUri = rows.associateBy { it.uri }
+    private val rowsByUri = ConcurrentHashMap<String, TrackRowUi>()
 
     fun rowsFor(visible: List<Track>): List<TrackRowUi> =
-        if (visible === tracks) rows else visible.map { rowsByUri.getValue(it.uri) }
+        object : AbstractList<TrackRowUi>(), RandomAccess {
+            override val size get() = visible.size
+
+            override fun get(index: Int): TrackRowUi {
+                val track = visible[index]
+                return rowsByUri.computeIfAbsent(track.uri) { track.toTrackRowUi() }
+            }
+        }
 }

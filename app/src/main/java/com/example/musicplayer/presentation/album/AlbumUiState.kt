@@ -32,8 +32,7 @@ sealed interface AlbumUiState {
      * @property album Summary of the album (title, artist, count, artwork).
      * @property tracks The album's tracks in album order; used as the playback
      *   queue when a row is tapped. Never read by the list itself.
-     * @property rows Display models of [tracks], in the same order, so drawing a
-     *   row does no string work.
+     * @property rows Display models of [tracks], in the same order, shared with Tracks.
      * @property totalDurationMs Sum of the track durations.
      */
     data class Ready(

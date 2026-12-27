@@ -33,12 +33,12 @@ sealed interface ScanState {
      * The scan of [folderUri] completed successfully and the persisted library
      * was reconciled with its result.
      *
-     * @property scanResult Files discovered during the traversal.
+     * @property summary Counts and diagnostics from discovery.
      * @property persistence How the database changed as a result.
      */
     data class Completed(
         override val folderUri: String,
-        val scanResult: ScanResult.Success,
+        val summary: ScanSummary,
         val persistence: ScanPersistence,
     ) : ScanState
 
@@ -51,6 +51,14 @@ sealed interface ScanState {
         val message: String,
     ) : ScanState
 }
+
+/** Discovery statistics retained after the database has been reconciled. */
+data class ScanSummary(
+    val audioFileCount: Int,
+    val totalFilesScanned: Int,
+    val durationMs: Long,
+    val warnings: List<String>,
+)
 
 /**
  * Summary of how a completed scan changed the persisted library.

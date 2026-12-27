@@ -2,6 +2,7 @@ package com.example.musicplayer.domain.usecase
 
 import com.example.musicplayer.data.database.TrackEntity
 import com.example.musicplayer.data.repository.TrackRepository
+import com.example.musicplayer.domain.model.TrackArtwork
 import com.example.musicplayer.domain.model.Track
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -148,6 +149,9 @@ internal class FakeTrackRepository(
     override suspend fun getUrisByFolder(folderUri: String): List<String> = entities.map { it.uri }
     override suspend fun getAll(): List<TrackEntity> = entities
     override suspend fun getByUri(uri: String): TrackEntity? = entities.firstOrNull { it.uri == uri }
+    override suspend fun getArtworkForUris(uris: Set<String>): List<TrackArtwork> = entities
+        .filter { it.uri in uris }
+        .map { TrackArtwork(it.uri, it.artworkUri, it.fullArtworkUri) }
     override suspend fun count(): Int = entities.size
     override suspend fun getArtworkUris(): List<String> = entities.mapNotNull { it.artworkUri }
     override suspend fun hasTracksWithoutArtworkScan(): Boolean =

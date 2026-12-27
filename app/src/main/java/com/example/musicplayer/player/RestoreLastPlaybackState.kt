@@ -43,7 +43,8 @@ internal suspend fun restoreLastPlaybackState(
             val positionMs = saved.positionFor(track.durationMs)
             onRestoring(LastPlaybackState(saved.trackUri, positionMs))
             player.setMediaItem(track.toMediaItem(), positionMs)
-            player.prepare()
+            // Keep the saved position without opening or buffering the audio
+            // while paused. Playback commands prepare the idle item on demand.
         }
     } finally {
         player.removeListener(listener)

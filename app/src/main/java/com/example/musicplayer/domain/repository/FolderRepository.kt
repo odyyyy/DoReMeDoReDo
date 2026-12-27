@@ -13,6 +13,9 @@ interface FolderRepository {
      */
     val selectedFolder: Flow<SelectedFolder?>
 
+    /** Requests a fresh access check for the current selection. */
+    fun refreshSelectedFolderAccess() = Unit
+
     /**
      * Persists read permissions for the given tree [uri] (if supported) and saves it with [displayName].
      *

@@ -15,6 +15,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.domain.model.Track
+import com.example.musicplayer.domain.model.TrackArtwork
 import com.google.common.util.concurrent.ListenableFuture
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -28,6 +29,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,10 +58,9 @@ class PlayerController @Inject constructor(
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val sessionToken = SessionToken(
-        context,
-        ComponentName(context, PlaybackService::class.java),
-    )
+    private val sessionToken by lazy {
+        SessionToken(context, ComponentName(context, PlaybackService::class.java))
+    }
 
     private val _state = MutableStateFlow(PlaybackState())
 
@@ -65,6 +70,12 @@ class PlayerController @Inject constructor(
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var positionUpdates: Job? = null
+    private val progressObservers = MutableStateFlow(0)
+
+    /** State for visible progress surfaces. Other collectors do not request polling. */
+    internal val progressState = state
+        .onStart { progressObservers.update { it + 1 } }
+        .onCompletion { progressObservers.update { it - 1 } }
 
     /**
      * Build of the last requested queue. Building thousands of media items is
@@ -110,7 +121,7 @@ class PlayerController @Inject constructor(
      * Media items keep the artwork they were created with, so this overlay lets
      * a rescan replace a cover without rebuilding the playlist.
      */
-    private val artworkOverrides = HashMap<String, TrackArtwork>()
+    private var artworkOverrides = emptyMap<String, TrackArtwork>()
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(
@@ -145,15 +156,7 @@ class PlayerController @Inject constructor(
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            // The position ticker only has a reason to run while playback is
-            // advancing. Stopping it makes a paused player idle instead of
-            // waking twice a second forever.
-            if (isPlaying) {
-                startPositionUpdates()
-            } else {
-                positionUpdates?.cancel()
-                positionUpdates = null
-            }
+            updatePositionUpdates()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -170,7 +173,17 @@ class PlayerController @Inject constructor(
             positionUpdates = null
             cachedQueue = PlaybackQueue()
             shuffleOrder = null
+            artworkOverrides = emptyMap()
             _state.value = PlaybackState()
+        }
+    }
+
+    init {
+        scope.launch {
+            progressObservers.map { it > 0 }.distinctUntilChanged().collect { observing ->
+                if (observing) controller?.let { publish(it) }
+                updatePositionUpdates()
+            }
         }
     }
 
@@ -196,7 +209,7 @@ class PlayerController @Inject constructor(
                         flushPendingCommands(mediaController)
                         publish(mediaController, QueueRefresh.Full)
                         refreshShuffleOrder(mediaController)
-                        startPositionUpdates()
+                        updatePositionUpdates()
                     }
                     .onFailure {
                         _state.value = _state.value.copy(
@@ -294,6 +307,7 @@ class PlayerController @Inject constructor(
             // The default start position is correct for every item: a CUE split
             // track's default position is its clip start (see Track.toMediaItem),
             // and a regular track starts at zero.
+            artworkOverrides = emptyMap()
             mediaController.setMediaItems(items, index, C.TIME_UNSET)
             mediaController.prepare()
             mediaController.play()
@@ -372,7 +386,10 @@ class PlayerController @Inject constructor(
         }
     }
 
-    fun play() = withController { it.play() }
+    fun play() = withController {
+        if (it.playbackState == Player.STATE_IDLE) it.prepare()
+        it.play()
+    }
 
     fun pause() = withController { it.pause() }
 
@@ -475,13 +492,16 @@ class PlayerController @Inject constructor(
         mediaController.repeatMode = current.next().toPlayerRepeatMode()
     }
 
-    /** Applies artwork indexed by the latest scan to the player projection. */
-    fun updateQueueArtwork(artworkByUri: Map<String, TrackArtwork?>) {
-        artworkOverrides.clear()
-        for ((uri, artwork) in artworkByUri) {
-            if (artwork != null) artworkOverrides[uri] = artwork
-        }
-        controller?.let { publish(it, QueueRefresh.Full) }
+    /** Applies a completed lookup only while it still covers the displayed queue. */
+    internal fun updateQueueArtwork(
+        items: List<PlaybackTrack>,
+        artworkByUri: Map<String, TrackArtwork>,
+    ): Boolean {
+        if (state.value.queue.items !== items) return false
+        val player = controller ?: return true
+        artworkOverrides = artworkByUri
+        publish(player, QueueRefresh.Full)
+        return true
     }
 
     /** Hides the last playback failure without changing playback. */
@@ -549,17 +569,19 @@ class PlayerController @Inject constructor(
         }
     }
 
-    private fun startPositionUpdates() {
-        // One ticker per controller. It is started when playback begins and is
-        // cancelled by onIsPlayingChanged when it stops, so a paused player does
-        // not wake twice a second for the whole app session.
+    private fun updatePositionUpdates() {
+        if (progressObservers.value == 0 || controller?.isPlaying != true) {
+            positionUpdates?.cancel()
+            positionUpdates = null
+            return
+        }
         if (positionUpdates?.isActive == true) return
         positionUpdates = scope.launch {
             while (isActive) {
+                delay(POSITION_UPDATE_INTERVAL_MS)
                 val mediaController = controller ?: break
                 if (!mediaController.isPlaying) break
                 publish(mediaController)
-                delay(POSITION_UPDATE_INTERVAL_MS)
             }
         }
     }
@@ -661,7 +683,10 @@ class PlayerController @Inject constructor(
 
     private fun buildQueue(player: Player): PlaybackQueue {
         val count = player.mediaItemCount
-        if (count == 0) return PlaybackQueue()
+        if (count == 0) {
+            artworkOverrides = emptyMap()
+            return PlaybackQueue()
+        }
 
         val order = shuffleOrder
         if (player.shuffleModeEnabled && order != null && order.size == count) {

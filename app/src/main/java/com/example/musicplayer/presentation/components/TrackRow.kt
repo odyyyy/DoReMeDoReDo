@@ -38,14 +38,8 @@ import androidx.compose.ui.unit.dp
 import com.example.musicplayer.domain.model.Track
 
 /**
- * Everything one track row needs to draw itself, precomputed away from the
- * composition.
- *
- * The Tracks list can hold tens of thousands of rows, and the screen is rebuilt
- * every time the tab becomes visible. Deriving the format badge and the duration
- * label while drawing the row would repeat that string work for every visible
- * row on every enter. Instead the values are built once, off the main thread,
- * when the filtered/sorted projection changes (see `buildTracksUiState`).
+ * The library caches each requested row for the lifetime of its snapshot.
+ * Sorting, filtering and opening an album reuse those labels.
  *
  * A flat model of `String` values is stable, so a row whose model instance is
  * unchanged can be skipped entirely. The placeholder initial is precomputed for

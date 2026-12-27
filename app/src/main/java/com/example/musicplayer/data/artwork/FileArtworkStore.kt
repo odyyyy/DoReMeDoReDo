@@ -47,6 +47,15 @@ class FileArtworkStore @Inject constructor(
     override suspend fun isStored(artworkUri: String): Boolean =
         withContext(ioDispatcher) { isStoredBlocking(artworkUri) }
 
+    override suspend fun hasMissing(uris: Collection<String>): Boolean = withContext(ioDispatcher) {
+        if (uris.isEmpty()) return@withContext false
+        // This private flat directory contains only artwork and temporary files.
+        // One listing avoids a filesystem lookup for every cover on cold start.
+        val names = directory.list()?.toHashSet()
+            ?: return@withContext uris.any { !isStoredBlocking(it) }
+        uris.any { fileNameOf(it) !in names }
+    }
+
     override suspend fun deleteUnreferenced(referencedArtworkUris: Collection<String>) {
         withContext(ioDispatcher) { removeUnreferenced(referencedArtworkUris) }
     }

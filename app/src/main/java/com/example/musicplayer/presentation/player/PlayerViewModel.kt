@@ -22,7 +22,7 @@ import kotlinx.coroutines.flow.stateIn
  * Two separate streams are published on purpose:
  * - [uiState] carries track/transport/mode changes only, so list screens and
  *   the Mini Player never recompose on a position tick.
- * - [progress] carries the seek position and is collected by Now Playing alone.
+ * - [progress] carries the seek position for Now Playing and the Mini Player.
  */
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
@@ -40,7 +40,7 @@ class PlayerViewModel @Inject constructor(
         )
 
     /** Seek-bar state of the current item, or `null` while nothing is loaded. */
-    val progress: StateFlow<PlaybackProgress?> = playerController.state
+    val progress: StateFlow<PlaybackProgress?> = playerController.progressState
         .map { it.toPlaybackProgress() }
         .distinctUntilChanged()
         .stateIn(

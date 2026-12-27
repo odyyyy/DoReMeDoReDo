@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Query
 import androidx.room.Upsert
+import com.example.musicplayer.domain.model.TrackArtwork
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -79,6 +80,9 @@ interface TrackDao {
      */
     @Query("SELECT * FROM tracks WHERE uri = :uri LIMIT 1")
     suspend fun getByUri(uri: String): TrackEntity?
+
+    @Query("SELECT uri, artworkUri, fullArtworkUri FROM tracks WHERE uri IN (:uris)")
+    suspend fun getArtworkForUris(uris: List<String>): List<TrackArtwork>
 
     /**
      * Returns the number of indexed tracks.

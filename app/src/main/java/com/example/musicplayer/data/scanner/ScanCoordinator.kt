@@ -101,9 +101,7 @@ class ScanCoordinator @Inject constructor(
      * covers without waiting for a manual rescan.
      */
     suspend fun hasMissingArtwork(): Boolean = withContext(ioDispatcher) {
-        trackRepository.getArtworkUris().any { artworkUri ->
-            !artworkStore.isStored(artworkUri)
-        }
+        artworkStore.hasMissing(trackRepository.getArtworkUris())
     }
 
     private suspend fun runScan(folderUri: Uri): ScanOutcome {
@@ -164,7 +162,12 @@ class ScanCoordinator @Inject constructor(
 
         val completed = ScanState.Completed(
             folderUri = folderUri,
-            scanResult = scanResult,
+            summary = ScanSummary(
+                audioFileCount = scanResult.audioFiles.size,
+                totalFilesScanned = scanResult.totalFilesScanned,
+                durationMs = scanResult.durationMs,
+                warnings = scanResult.warnings,
+            ),
             persistence = persistence,
         )
         _scanState.value = completed

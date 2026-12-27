@@ -2667,3 +2667,27 @@ Remove the stutter and flash that occurred only when returning from the playback
 - Both lists enter from the right over the full screen width in 220 ms without fading. The previous screen shifts slightly left underneath. The Now Playing overlay moves fully offscreen because it draws above the incoming list.
 - Back transitions and the prepared list data from Task 45 are unchanged.
 - Debug assembly, Android test compilation and all 152 unit tests passed. The new motion has not been visually verified.
+
+## Task 47 — Complete P0 and P1 performance work
+
+**Status:** Implemented and functionally tested
+
+- Verified the existing P0 folder selection, restore ownership, scan reconciliation and bounded extraction fixes.
+- Implemented P1 preference deduplication and explicit folder revalidation, compact completed scan state, progress polling tied to active observers, and batched queued-artwork reads.
+- Debug app and Android test assemblies, 152 unit tests, and the API 37 connected suite passed. Two existing playback tests failed in the focused run and passed in isolation. Lint reported the existing playback session result constant error. See [PERFORMANCE_PLAN.md](PERFORMANCE_PLAN.md) for regression coverage and remaining measurements.
+
+## Task 48 — Reduce cold-start work
+
+**Status:** Implemented and functionally tested. Release startup timing remains unmeasured.
+
+- Tracks and album lists now share a per-snapshot cache of requested display rows. The 10,000-track regression test checks that creating the list reads no rows and requesting one reads only that track.
+- Artwork verification waits for the initial Tracks result and checks one directory listing, with individual file checks if listing fails. Missing covers still trigger incremental repair.
+- MainActivity binds for saved playback or on the first command. Paused restore sets the indexed track and position without opening the audio until preparation is requested. This can shift some latency to first play.
+- Debug app and Android test assemblies, debug unit tests and focused emulator tests for artwork, scan coordination, restore and playback controls passed.
+
+## Task 49 — Smooth album and queue opening transitions
+
+**Status:** Implemented
+
+- Extended both full-width slides from 220 ms to 340 ms and reduced peak speed. The outgoing screen, retained tabs and Now Playing overlay use the same easing. Back transitions are unchanged.
+- Debug assembly, debug unit tests and the AlbumOpeningTest emulator run passed. Frame pacing remains unmeasured.

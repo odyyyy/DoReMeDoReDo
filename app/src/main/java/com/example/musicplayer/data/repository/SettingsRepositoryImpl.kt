@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -31,8 +32,9 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override val isVolumeNormalizationEnabled: Flow<Boolean> = dataStore.data
         .map { prefs -> prefs[KEY_VOLUME_NORMALIZATION] ?: true }
-        .flowOn(ioDispatcher)
         .catch { emit(true) }
+        .distinctUntilChanged()
+        .flowOn(ioDispatcher)
 
     override suspend fun setVolumeNormalizationEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
@@ -48,8 +50,9 @@ class SettingsRepositoryImpl @Inject constructor(
                 positionMs = prefs[KEY_LAST_POSITION_MS] ?: 0L,
             )
         }
-        .flowOn(ioDispatcher)
         .catch { emit(null) }
+        .distinctUntilChanged()
+        .flowOn(ioDispatcher)
 
     override suspend fun setLastPlaybackState(state: LastPlaybackState?) {
         dataStore.edit { prefs ->

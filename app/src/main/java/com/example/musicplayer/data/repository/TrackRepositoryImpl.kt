@@ -2,6 +2,7 @@ package com.example.musicplayer.data.repository
 
 import com.example.musicplayer.data.database.TrackDao
 import com.example.musicplayer.data.database.TrackEntity
+import com.example.musicplayer.domain.model.TrackArtwork
 import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -37,6 +38,13 @@ class TrackRepositoryImpl @Inject constructor(
     override suspend fun getAll(): List<TrackEntity> = trackDao.getAll()
 
     override suspend fun getByUri(uri: String): TrackEntity? = trackDao.getByUri(uri)
+
+    override suspend fun getArtworkForUris(uris: Set<String>): List<TrackArtwork> = buildList {
+        // Stay below the bind limit on older Android SQLite versions.
+        for (batch in uris.chunked(900)) {
+            addAll(trackDao.getArtworkForUris(batch))
+        }
+    }
 
     override suspend fun count(): Int = trackDao.count()
 

@@ -4,7 +4,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
+import com.example.musicplayer.domain.repository.SettingsRepository
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import com.example.musicplayer.core.messages.UserMessageBus
+import com.example.musicplayer.domain.repository.FolderRepository
 import com.example.musicplayer.navigation.AppNavigation
 import com.example.musicplayer.player.PlayerController
 import com.example.musicplayer.ui.theme.DoReMeDoReDoTheme
@@ -20,6 +25,12 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var userMessageBus: UserMessageBus
 
+    @Inject
+    lateinit var folderRepository: FolderRepository
+
+    @Inject
+    lateinit var settingsRepository: SettingsRepository
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -34,21 +45,17 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Connecting binds the playback service, which creates the single
-        // ExoPlayer, its renderers and the MediaSession on the main thread.
-        // It is deferred past the first frames so startup composition, the
-        // initial Room read and the first draw are not competing with service
-        // creation for the main thread. Commands issued earlier are queued by
-        // PlayerController and replayed once the connection is ready, so a tap
-        // during this window still starts playback.
-        window.decorView.postDelayed(
-            { playerController.connect() },
-            PLAYBACK_CONNECT_DELAY_MS,
-        )
+        // Commands connect on demand. Only a saved session needs a binding
+        // before the user interacts with playback.
+        lifecycleScope.launch {
+            if (settingsRepository.lastPlaybackState.first() != null) {
+                playerController.connect()
+            }
+        }
     }
 
-    private companion object {
-        /** Delay before binding the playback service after the first frame. */
-        const val PLAYBACK_CONNECT_DELAY_MS = 250L
+    override fun onResume() {
+        super.onResume()
+        folderRepository.refreshSelectedFolderAccess()
     }
 }

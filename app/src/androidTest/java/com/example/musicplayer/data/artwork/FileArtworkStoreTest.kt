@@ -40,6 +40,20 @@ class FileArtworkStoreTest {
     }
 
     @Test
+    fun batchCheckDetectsMissingAndRestoredCovers() = runBlocking {
+        assertFalse(store.hasMissing(emptyList()))
+        val first = requireNotNull(store.store(byteArrayOf(1)))
+        val second = requireNotNull(store.store(byteArrayOf(2)))
+        val refs = listOf(first, second, first)
+        assertFalse(store.hasMissing(refs))
+        store.deleteUnreferenced(listOf(first))
+        assertTrue(store.hasMissing(refs))
+        assertFalse(store.hasMissing(listOf(first)))
+        store.deleteUnreferenced(emptyList())
+        assertTrue(store.hasMissing(refs))
+    }
+
+    @Test
     fun store_writesOneContentAddressedFilePerImage() = runBlocking {
         val bytes = byteArrayOf(1, 2, 3, 4)
 

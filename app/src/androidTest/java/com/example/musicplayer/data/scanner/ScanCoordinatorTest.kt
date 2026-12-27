@@ -16,7 +16,9 @@ import com.example.musicplayer.data.repository.TrackRepository
 import com.example.musicplayer.data.repository.TrackRepositoryImpl
 import com.example.musicplayer.domain.model.CompletedScan
 import com.example.musicplayer.domain.model.DiscoveredAudioFile
+import com.example.musicplayer.domain.model.TrackArtwork
 import com.example.musicplayer.domain.model.TrackMetadata
+import com.example.musicplayer.domain.usecase.GetTracksUseCase
 import com.example.musicplayer.domain.repository.ScanStatusRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -76,9 +78,31 @@ class ScanCoordinatorTest {
 
         val completed = (outcome as ScanOutcome.Executed).state as ScanState.Completed
         assertEquals(ScanPersistence(added = 3, updated = 0, unchanged = 0, removed = 0), completed.persistence)
+        assertEquals(3, completed.summary.audioFileCount)
+        assertEquals(3, completed.summary.totalFilesScanned)
         assertEquals(3, dao.count())
         assertEquals("a", dao.getByFolder(PARENT).first { it.uri.endsWith("a.mp3") }.title)
         assertTrue(coordinator.scanState.value is ScanState.Completed)
+    }
+
+    @Test
+    fun queueArtworkLookupBatchesIdsAndClearsRemovedCovers() = runBlocking {
+        val coordinator = coordinator(FakeDiscovery(success(file("a.mp3"), file("b.mp3"))))
+        coordinator.scanFolder(FOLDER)
+        val rows = dao.getAll().sortedBy { it.uri }
+        val queued = rows.first().copy(artworkUri = "thumbnail", fullArtworkUri = "full")
+        dao.upsert(queued)
+        val ids = (0 until 900).mapTo(linkedSetOf()) { "missing-$it" }
+        ids += queued.uri
+        val tracks = GetTracksUseCase(repository)
+
+        val artwork = tracks.currentArtwork(ids)
+        assertEquals(TrackArtwork(queued.uri, "thumbnail", "full"), artwork[queued.uri])
+        assertEquals(TrackArtwork("missing-0", null, null), artwork["missing-0"])
+        assertFalse(artwork.containsKey(rows.last().uri))
+
+        dao.delete(queued)
+        assertEquals(TrackArtwork(queued.uri, null, null), tracks.currentArtwork(setOf(queued.uri))[queued.uri])
     }
 
     @Test

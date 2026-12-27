@@ -235,7 +235,7 @@ private fun LibraryCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val result = state.scanResult
+    val result = state.scanSummary
     val persistence = state.persistence
 
     SettingsCard(
@@ -246,7 +246,7 @@ private fun LibraryCard(
         StatLine(label = "Indexed tracks", value = indexedTracks.toString())
 
         result?.let { scan ->
-            StatLine(label = "Audio files found", value = scan.audioFiles.size.toString())
+            StatLine(label = "Audio files found", value = scan.audioFileCount.toString())
             StatLine(label = "Files scanned", value = scan.totalFilesScanned.toString())
         }
 
@@ -344,7 +344,7 @@ private fun folderStatusLine(state: LibraryUiState.Ready): String {
     return when {
         state.isScanning -> "Scanning folder…"
         failure != null -> "Last scan failed: ${failure.message}"
-        state.scanResult != null -> "Folder indexed and up to date"
+        state.scanSummary != null -> "Folder indexed and up to date"
         else -> "Folder ready"
     }
 }

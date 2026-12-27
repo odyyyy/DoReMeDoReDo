@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -373,7 +374,7 @@ fun AppNavigation(
                     // Popping back to the home screen follows the shorter pop
                     // transition; pushing a detail screen keeps the push timing.
                     durationMillis = if (onHome) POP_SLIDE_MS else pushSlideMillis(currentRoute),
-                    easing = FastOutSlowInEasing,
+                    easing = if (isTrackList(currentRoute)) ListSlideEasing else FastOutSlowInEasing,
                 ),
                 label = "tabHostShift",
             )
@@ -406,7 +407,7 @@ fun AppNavigation(
                 enterTransition = {
                     if (isTrackList(targetState.destination.route)) {
                         slideInHorizontally(
-                            animationSpec = tween(LIST_SLIDE_MS, easing = FastOutSlowInEasing),
+                            animationSpec = tween(LIST_SLIDE_MS, easing = ListSlideEasing),
                             initialOffsetX = { width -> width },
                         )
                     } else {
@@ -418,7 +419,7 @@ fun AppNavigation(
                 exitTransition = {
                     if (isTrackList(targetState.destination.route)) {
                         slideOutHorizontally(
-                            animationSpec = tween(LIST_SLIDE_MS, easing = FastOutSlowInEasing),
+                            animationSpec = tween(LIST_SLIDE_MS, easing = ListSlideEasing),
                             targetOffsetX = { width -> -width / NAVIGATION_SLIDE_FRACTION },
                         )
                     } else {
@@ -572,7 +573,7 @@ private fun overlayPushEnter(): EnterTransition =
 // the full width together with the incoming list's leading edge.
 private fun overlayPushExit(): ExitTransition =
     slideOutHorizontally(
-        animationSpec = tween(LIST_SLIDE_MS, easing = FastOutSlowInEasing),
+        animationSpec = tween(LIST_SLIDE_MS, easing = ListSlideEasing),
         targetOffsetX = { width -> -width },
     )
 
@@ -860,7 +861,9 @@ private fun navigationExit(
     )
 
 // Match both halves of a push, including the retained tabs and the album overlay.
-private const val LIST_SLIDE_MS = 220
+private const val LIST_SLIDE_MS = 340
+// Spread full-width travel over more frames, with a gradual stop at the edge.
+private val ListSlideEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
 
 private fun isTrackList(route: String?) = route == Routes.ALBUM_DETAIL || route == Routes.QUEUE
 

@@ -1,6 +1,7 @@
 package com.example.musicplayer.data.repository
 
 import com.example.musicplayer.data.database.TrackEntity
+import com.example.musicplayer.domain.model.TrackArtwork
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -48,6 +49,8 @@ interface TrackRepository {
      * Returns the track with [uri], or `null` when it is no longer indexed.
      */
     suspend fun getByUri(uri: String): TrackEntity?
+
+    suspend fun getArtworkForUris(uris: Set<String>): List<TrackArtwork>
 
     /**
      * Returns the number of indexed tracks.

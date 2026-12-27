@@ -14,9 +14,13 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,10 +36,16 @@ class FolderRepositoryImpl @Inject constructor(
         val KEY_FOLDER_NAME = stringPreferencesKey("selected_folder_name")
     }
 
+    private val permissionRevision = MutableStateFlow(0L)
+
+    override fun refreshSelectedFolderAccess() {
+        permissionRevision.update { it + 1 }
+    }
+
     override val selectedFolder: Flow<SelectedFolder?> = dataStore.data
-        .map { prefs ->
-            val uriStr = prefs[KEY_FOLDER_URI]
-            val nameStr = prefs[KEY_FOLDER_NAME]
+        .map { prefs -> prefs[KEY_FOLDER_URI] to prefs[KEY_FOLDER_NAME] }
+        .distinctUntilChanged()
+        .combine(permissionRevision) { (uriStr, nameStr), _ ->
             if (!uriStr.isNullOrBlank() && !nameStr.isNullOrBlank()) {
                 val hasAccess = hasValidPermission(uriStr)
                 SelectedFolder(
@@ -57,7 +67,9 @@ class FolderRepositoryImpl @Inject constructor(
             prefs[KEY_FOLDER_URI] = uri.toString()
             prefs[KEY_FOLDER_NAME] = displayName
         }
-        return hasValidPermission(uri.toString())
+        val hasAccess = hasValidPermission(uri.toString())
+        refreshSelectedFolderAccess()
+        return hasAccess
     }
 
     override suspend fun clearSelectedFolder() {

@@ -8,13 +8,17 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.domain.model.Track
+import com.example.musicplayer.domain.model.TrackArtwork
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -60,6 +64,58 @@ class PlayerControllerInstrumentedTest {
         createdFiles.forEach { it.delete() }
         mediaStoreUris.forEach { uri -> runCatching { context.contentResolver.delete(uri, null, null) } }
         mediaStoreUris.clear()
+    }
+
+    @Test
+    fun artworkRefreshRejectsChangedQueueAndUpdatesDuplicateItems() = runBlocking {
+        withTimeout(CONNECT_TIMEOUT_MS) { controller.state.first { it.isConnected } }
+        val file = TestTracks.wavFile(context, "artwork-${System.nanoTime()}.wav", 5_000)
+            .also { createdFiles += it }
+        val original = TestTracks.track(file, "Artwork", durationMs = 5_000)
+        val track = original.copy(artworkUri = "old")
+        controller.addToQueue(track)
+        val firstQueue = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { state -> state.queue.items.any { it.mediaId == track.uri } }.queue
+        }
+        controller.addToQueue(track)
+        val secondQueue = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { state -> state.queue.items.count { it.mediaId == track.uri } == 2 }.queue
+        }
+        val artwork = mapOf(track.uri to TrackArtwork(track.uri, "new", "full"))
+        withContext(Dispatchers.Main) {
+            assertFalse(controller.updateQueueArtwork(firstQueue.items, artwork))
+            assertTrue(controller.updateQueueArtwork(secondQueue.items, artwork))
+        }
+
+        val updated = controller.state.value.queue.items.filter { it.mediaId == track.uri }
+        assertEquals(2, updated.size)
+        assertTrue(updated.all { it.artworkUri == "new" && it.fullArtworkUri == "full" })
+        assertFalse(controller.state.value.isPlaying)
+    }
+
+    @Test
+    fun progressPollingFollowsObserversWhilePlaybackContinues() = runBlocking {
+        withTimeout(CONNECT_TIMEOUT_MS) { controller.state.first { it.isConnected } }
+        val file = TestTracks.wavFile(context, "progress-${System.nanoTime()}.wav", 15_000)
+            .also { createdFiles += it }
+        val track = TestTracks.track(file, "Progress", durationMs = 15_000)
+        controller.setQueue(listOf(track), startIndex = 0)
+        withTimeout(PLAYBACK_TIMEOUT_MS) { controller.state.first { it.isPlaying && it.currentTrack?.uri == track.uri } }
+
+        val observer = launch { controller.progressState.collect {} }
+        val advancing = try {
+            withTimeout(PLAYBACK_TIMEOUT_MS) { controller.state.first { it.positionMs > 700L } }
+        } finally {
+            observer.cancelAndJoin()
+        }
+        delay(1_100)
+        assertTrue(controller.state.value.isPlaying)
+        assertEquals(advancing.positionMs, controller.state.value.positionMs)
+
+        val resumed = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.progressState.first { it.positionMs > advancing.positionMs }
+        }
+        assertTrue(resumed.isPlaying)
     }
 
     @Test

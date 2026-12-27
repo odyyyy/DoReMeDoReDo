@@ -80,6 +80,7 @@ class RestoreLastPlaybackStateTest {
             assertEquals(track.uri, player.currentMediaItem?.mediaId)
             assertEquals(saved.positionMs, player.currentPosition)
             assertFalse(player.playWhenReady)
+            assertEquals(androidx.media3.common.Player.STATE_IDLE, player.playbackState)
         } finally {
             file.delete()
         }

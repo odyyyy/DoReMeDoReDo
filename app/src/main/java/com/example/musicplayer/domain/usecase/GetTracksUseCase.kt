@@ -3,13 +3,13 @@ package com.example.musicplayer.domain.usecase
 import com.example.musicplayer.data.mapper.toTrack
 import com.example.musicplayer.data.repository.TrackRepository
 import com.example.musicplayer.domain.model.Track
+import com.example.musicplayer.domain.model.TrackArtwork
 import com.example.musicplayer.domain.model.TrackSort
 import com.example.musicplayer.domain.model.albumGroupingKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
@@ -58,15 +58,11 @@ class GetTracksUseCase @Inject constructor(
             }
             .flowOn(Dispatchers.Default)
 
-    /**
-     * Reads the current library once.
-     *
-     * Used after a completed scan to refresh artwork snapshots held by the
-     * player queue. It deliberately bypasses the shared observation flow so a
-     * cached replay cannot return pre-scan rows.
-     */
-    suspend fun currentTracks(): List<Track> = withContext(Dispatchers.Default) {
-        trackRepository.getAll().map { it.toTrack() }
+    /** Reads current artwork directly from Room after a scan. */
+    suspend fun currentArtwork(mediaIds: Set<String>): Map<String, TrackArtwork> {
+        val indexed = trackRepository.getArtworkForUris(mediaIds).associateBy { it.uri }
+        // A missing row means its stored artwork may have been deleted by the scan.
+        return mediaIds.associateWith { indexed[it] ?: TrackArtwork(it, null, null) }
     }
 }
 

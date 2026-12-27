@@ -46,6 +46,16 @@ Debug and Android test builds and unit tests passed. All 31 focused scanner and 
 
 ## P1 · High impact with limited change
 
+**P03 implemented.** Folder preference keys are distinct before the IO access check. The activity explicitly rechecks on resume, the picker rechecks even when it stores the same folder, and a failed scan requests revalidation. Playback settings and scan markers are deduplicated before delivery to consumers. Position persistence retains its existing cadence.
+
+**P07 implemented.** Completed scans publish counts, traversal duration, warnings and persistence counts. Settings keeps the same counts, including the previous same-folder summary while rescanning. The completed state no longer references discovered files.
+
+**P09 implemented.** One controller ticker samples every 500 ms while playback advances and at least one lifecycle-bound progress subscription is active. Now Playing and the Mini Player share the progress stream, with its existing five-second sharing timeout. A new subscription samples the connected player immediately. Player callbacks and service persistence continue independently.
+
+**P06 implemented.** The post-scan refresh reads only queued media IDs and artwork columns in batches of up to 900. Duplicate IDs share a lookup, and missing rows clear stale covers. ID collection and map construction run on Default. A newer scan supersedes the older refresh, and a queue change in flight invalidates the lookup and triggers a retry for the latest queue. Refresh updates the display projection without mutating the Media3 playlist.
+
+**Validation (2026-12-27).** The clean starting revision was `f6cc5e3`. Code inspection confirmed the four P0 fixes. Debug app and Android test assemblies, all 152 unit tests and the connected Android suite on the API 37 emulator passed. A focused rerun passed 45 of 47 tests, including all new regressions. The existing unreadable-track recovery and shuffle/repeat tests failed in that run and both passed when rerun in isolation. Regression coverage includes position-only writes and explicit folder revalidation, scan summary counts, batched and removed artwork, a changed queue with duplicate IDs, and stopping and resuming progress polling during playback. `lintDebug` reported the existing `WrongConstant` error in PlaybackService.kt:375 for the unsupported session command. Matched release traces are still needed to quantify provider IPC, retained heap, background CPU and large-queue refresh cost. API 26 timing and provider-specific revocation and regrant were not measured.
+
 | ID and affected files | Change and benefit | Dependency · effort · regression risk | Acceptance and validation |
 |---|---|---|---|
 | **P03** [FolderRepositoryImpl] [SettingsRepositoryImpl] [ScanStatusRepositoryImpl] [LibraryViewModel] [MainActivity] | Deduplicate folder keys before permission checks and distinct settings before consumers. Revalidate on resume, regrant and access failure. Reduce background IPC and effect updates. | Independent, coordinate with P01 · S–M · Medium, stale grants | Position-only saves trigger zero permission probes or gain reapplications. Count calls during playback. Verify revocation, same-folder regrant, gain changes and five-second saves. |

@@ -7,20 +7,85 @@ import android.os.Looper
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.musicplayer.data.repository.FolderRepositoryImpl
+import com.example.musicplayer.data.repository.SettingsRepositoryImpl
+import com.example.musicplayer.domain.model.LastPlaybackState
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SetSelectedFolderUseCaseTest {
+    @Test
+    fun positionWritesDoNotProbeFolderAndExplicitRefreshDoes() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val calls = AtomicInteger()
+        val context = object : ContextWrapper(app) {
+            override fun getContentResolver(): ContentResolver {
+                calls.incrementAndGet()
+                return super.getContentResolver()
+            }
+        }
+        val file = File(app.cacheDir, "access-${System.nanoTime()}.preferences_pb")
+        val storeJob = Job()
+        val store = PreferenceDataStoreFactory.create(
+            scope = kotlinx.coroutines.CoroutineScope(Dispatchers.IO + storeJob),
+            produceFile = { file },
+        )
+        val repository = FolderRepositoryImpl(context, store)
+        val settings = SettingsRepositoryImpl(store)
+        val folderUpdates = Channel<Unit>(Channel.UNLIMITED)
+        val gainUpdates = Channel<Boolean>(Channel.UNLIMITED)
+        val uri = Uri.parse("content://test.documents/tree/Music")
+        val folders = launch(start = CoroutineStart.LAZY) {
+            repository.selectedFolder.collect { folderUpdates.send(Unit) }
+        }
+        val gain = launch(start = CoroutineStart.LAZY) {
+            settings.isVolumeNormalizationEnabled.collect { gainUpdates.send(it) }
+        }
+        try {
+            withTimeout(5_000) {
+                repository.setSelectedFolder(uri, "Music")
+                folders.start()
+                gain.start()
+                folderUpdates.receive()
+                assertTrue(gainUpdates.receive())
+                val beforeWrites = calls.get()
+                repeat(3) { settings.setLastPlaybackState(LastPlaybackState("track", it.toLong())) }
+                assertEquals(null, withTimeoutOrNull(300) { folderUpdates.receive() })
+                assertEquals(null, gainUpdates.tryReceive().getOrNull())
+                assertEquals(beforeWrites, calls.get())
+
+                repository.refreshSelectedFolderAccess()
+                folderUpdates.receive()
+                assertTrue(calls.get() > beforeWrites)
+
+                repository.setSelectedFolder(uri, "Music")
+                folderUpdates.receive()
+                settings.setVolumeNormalizationEnabled(false)
+                assertFalse(gainUpdates.receive())
+            }
+        } finally {
+            folders.cancelAndJoin()
+            gain.cancelAndJoin()
+            storeJob.cancelAndJoin()
+            file.delete()
+        }
+        Unit
+    }
+
     @Test
     fun deniedProviderRunsOffMainAndPreservesFallbackSelection() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
