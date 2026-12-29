@@ -3,11 +3,17 @@ package com.example.musicplayer.navigation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import com.example.musicplayer.presentation.components.LocalEqualizerVisible
+import com.example.musicplayer.presentation.components.PlayingEqualizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -15,6 +21,46 @@ import org.junit.Test
 
 class RetainedTabLayoutTest {
     @get:Rule val composeRule = createComposeRule()
+
+    @Test
+    fun hiddenEqualizerStopsAdvancingUntilRevealed() {
+        val visible = mutableStateOf(true)
+        val selected = mutableStateOf(0)
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            RetainedTabLayout(selected.value, visible.value) {
+                CompositionLocalProvider(LocalEqualizerVisible provides (visible.value && selected.value == 0)) {
+                    PlayingEqualizer(Color.White, Modifier.width(20.dp).height(20.dp))
+                }
+                Box(Modifier)
+            }
+        }
+        fun countFrames(): Int {
+            composeRule.mainClock.advanceTimeBy(80)
+            val writes = java.util.concurrent.atomic.AtomicInteger()
+            val observer = Snapshot.registerApplyObserver { changes, _ ->
+                if (changes.any { it is MutableFloatState }) writes.incrementAndGet()
+            }
+            try {
+                composeRule.mainClock.advanceTimeBy(320)
+                return writes.get()
+            } finally {
+                observer.dispose()
+            }
+        }
+        val initial = countFrames()
+        selected.value = 1
+        val switched = countFrames()
+        selected.value = 0
+        visible.value = false
+        val covered = countFrames()
+        visible.value = true
+        val revealed = countFrames()
+        android.util.Log.i("LargeLibraryPerf", "frames=$initial,$switched,$covered,$revealed")
+        assertTrue(initial > 0 && revealed > 0)
+        assertEquals(0, switched)
+        assertEquals(0, covered)
+    }
 
     @Test
     fun navigationResizeMeasuresOnlyVisibleTabAndRevealUsesNewConstraints() {

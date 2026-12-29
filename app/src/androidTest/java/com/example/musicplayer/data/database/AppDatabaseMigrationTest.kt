@@ -116,6 +116,35 @@ class AppDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migrate7To8_preservesTiesAndUsesTitleIndex() {
+        helper.createDatabase(TEST_DB, 7).use { db ->
+            listOf("z", "Alpha", "alpha", "Я").forEachIndexed { index, title ->
+                db.execSQL(
+                    """INSERT INTO tracks (uri, title, artist, album, durationMs, folderUri,
+                       fileSize, lastModified, dateAdded, cueStartOffsetMs)
+                       VALUES (?, ?, 'artist', 'album', 3000, 'folder', 10, 20, 30, 42)""",
+                    arrayOf("track-$index", title),
+                )
+            }
+        }
+        val db = helper.runMigrationsAndValidate(TEST_DB, 8, true)
+        val query = "SELECT * FROM tracks ORDER BY title COLLATE NOCASE ASC"
+        db.query("EXPLAIN QUERY PLAN $query").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertTrue(cursor.getString(3).contains("index_tracks_title"))
+        }
+        db.query(query).use { cursor ->
+            val ids = buildList {
+                while (cursor.moveToNext()) {
+                    add(cursor.getString(cursor.getColumnIndexOrThrow("uri")))
+                    assertEquals(42L, cursor.getLong(cursor.getColumnIndexOrThrow("cueStartOffsetMs")))
+                }
+            }
+            assertEquals(listOf("track-1", "track-2", "track-0", "track-3"), ids)
+        }
+    }
+
     private companion object {
         const val TEST_DB = "migration-test.db"
     }

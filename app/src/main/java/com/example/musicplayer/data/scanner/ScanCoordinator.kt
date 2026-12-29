@@ -8,16 +8,21 @@ import com.example.musicplayer.data.database.isSameFile
 import com.example.musicplayer.data.database.toTrackEntity
 import com.example.musicplayer.data.repository.TrackRepository
 import com.example.musicplayer.domain.model.DiscoveredAudioFile
+import com.example.musicplayer.domain.model.Track
 import com.example.musicplayer.domain.repository.ScanStatusRepository
 import com.example.musicplayer.domain.model.TrackMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.IdentityHashMap
 import javax.inject.Inject
@@ -47,8 +52,8 @@ import javax.inject.Singleton
  *    backup restore, because the artwork directory is excluded from auto backup
  *    while the database is not) is re-read so the cover is regenerated instead
  *    of staying broken forever.
- *  - Only one scan runs at a time: concurrent requests are dropped with
- *    [ScanOutcome.Skipped] instead of stacking up.
+ *  - Repeated requests for one folder are skipped. A different folder
+ *    cancels obsolete work and waits for it to leave the scan mutex.
  *  - The persistent "folder indexed" marker ([ScanStatusRepository]) is written
  *    only after traversal succeeded *and* the database was reconciled, so a
  *    failed or interrupted scan never makes a folder look indexed and a
@@ -67,26 +72,34 @@ class ScanCoordinator @Inject constructor(
 ) {
 
     private val scanMutex = Mutex()
+    private var latestScan: Pair<Uri, Job>? = null
 
     private val _scanState = MutableStateFlow<ScanState>(ScanState.Idle)
 
     /** Current state of the running or last finished scan. */
     val scanState: StateFlow<ScanState> = _scanState.asStateFlow()
 
-    /**
-     * Scans [folderUri] and reconciles the library with the result.
-     *
-     * @return The resulting state, or [ScanOutcome.Skipped] when another scan
-     *   is already running.
-     */
-    suspend fun scanFolder(folderUri: Uri): ScanOutcome {
-        // tryLock: a second request for the same folder is dropped instead of
-        // queueing a duplicate scan behind the running one.
-        if (!scanMutex.tryLock()) return ScanOutcome.Skipped
+    suspend fun scanFolder(folderUri: Uri): ScanOutcome = coroutineScope {
+        val job = coroutineContext.job
+        val previous = synchronized(scanMutex) {
+            coroutineContext.ensureActive()
+            val active = latestScan
+            if (active?.first == folderUri && active.second.isActive) {
+                return@coroutineScope ScanOutcome.Skipped
+            }
+            latestScan = folderUri to job
+            active?.second
+        }
         try {
-            return runScan(folderUri)
+            previous?.cancel()
+            scanMutex.withLock {
+                coroutineContext.ensureActive()
+                runScan(folderUri)
+            }
         } finally {
-            scanMutex.unlock()
+            synchronized(scanMutex) {
+                if (latestScan?.second === job) latestScan = null
+            }
         }
     }
 
@@ -100,8 +113,13 @@ class ScanCoordinator @Inject constructor(
      * image. The caller can then run the (incremental) scan to regenerate the
      * covers without waiting for a manual rescan.
      */
-    suspend fun hasMissingArtwork(): Boolean = withContext(ioDispatcher) {
-        artworkStore.hasMissing(trackRepository.getArtworkUris())
+    suspend fun hasMissingArtwork(tracks: List<Track>): Boolean = withContext(ioDispatcher) {
+        val references = HashSet<String>()
+        for (track in tracks) {
+            track.artworkUri?.let(references::add)
+            track.fullArtworkUri?.let(references::add)
+        }
+        references.isNotEmpty() && artworkStore.hasMissing(references)
     }
 
     private suspend fun runScan(folderUri: Uri): ScanOutcome {
@@ -115,6 +133,7 @@ class ScanCoordinator @Inject constructor(
                 is ScanResult.Success -> persist(folderString, scanResult)
             }
         } catch (e: CancellationException) {
+            _scanState.value = ScanState.Idle
             throw e
         } catch (e: Exception) {
             // Unexpected traversal error: fail instead of getting stuck in
@@ -147,6 +166,7 @@ class ScanCoordinator @Inject constructor(
         // next launch performs the (cheap, unchanged-files-skipping) scan again
         // instead of assuming the folder is up to date.
         try {
+            currentCoroutineContext().ensureActive()
             scanStatusRepository.markCompleted(
                 folderUri = folderUri,
                 completedAt = System.currentTimeMillis(),
@@ -233,7 +253,8 @@ class ScanCoordinator @Inject constructor(
                 // from a previous index of the same file.
                 file.cueTitle != null ||
                 file.cueAlbum != null ||
-                file.cueArtist != null
+                file.cueArtist != null ||
+                file.cueTrackNumber != null
         }
 
         val now = System.currentTimeMillis()
@@ -298,12 +319,14 @@ class ScanCoordinator @Inject constructor(
         // Deletions run only after a completed traversal, and only last.
         val discoveredUris = discovered.mapTo(HashSet(discovered.size)) { it.uri.toString() }
         val removedUris = existingByUri.keys - discoveredUris
+        currentCoroutineContext().ensureActive()
         trackRepository.deleteByUris(removedUris.toList())
 
         // Only once the library is final: every stored image the library no
         // longer references belongs to a removed track or a replaced cover. This
         // is best effort by contract (ArtworkStore never throws), so an artwork
         // problem can never fail an otherwise successful scan.
+        currentCoroutineContext().ensureActive()
         artworkStore.deleteUnreferenced(trackRepository.getArtworkUris())
 
         return ScanPersistence(

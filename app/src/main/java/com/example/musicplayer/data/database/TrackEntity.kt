@@ -67,6 +67,7 @@ import androidx.room.PrimaryKey
 )
 data class TrackEntity(
     @PrimaryKey val uri: String,
+    @ColumnInfo(collate = ColumnInfo.NOCASE)
     val title: String,
     val artist: String,
     val album: String,

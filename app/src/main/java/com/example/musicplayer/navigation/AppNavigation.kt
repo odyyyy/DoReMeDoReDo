@@ -8,8 +8,10 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -62,6 +65,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.presentation.album.AlbumScreen
+import com.example.musicplayer.presentation.components.LocalEqualizerVisible
 import com.example.musicplayer.presentation.components.UserMessageHost
 import com.example.musicplayer.presentation.library.AlbumsScreen
 import com.example.musicplayer.presentation.library.LibraryViewModel
@@ -71,6 +75,7 @@ import com.example.musicplayer.presentation.player.NowPlayingScreen
 import com.example.musicplayer.presentation.player.PlayerViewModel
 import com.example.musicplayer.presentation.queue.QueueScreen
 import com.example.musicplayer.presentation.settings.SettingsScreen
+import kotlin.math.roundToInt
 
 /**
  * Root navigation host for the application.
@@ -629,13 +634,19 @@ private fun overlayPopExit(): ExitTransition =
  * the arriving screen has settled.
  */
 @Composable
-private fun BottomChrome(
+internal fun BottomChrome(
     showMiniPlayer: Boolean,
     showBottomBar: Boolean,
     miniPlayer: @Composable () -> Unit,
     bottomBar: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val bottomBarTransition = updateTransition(showBottomBar, label = "Bottom bar visibility")
+    val bottomBarSpace by bottomBarTransition.animateFloat(
+        transitionSpec = { tween(CHROME_ANIMATION_MS, easing = FastOutSlowInEasing) },
+        label = "Space below mini player",
+    ) { visible -> if (visible) 1f else 0f }
+
     Layout(
         modifier = modifier,
         content = {
@@ -664,20 +675,19 @@ private fun BottomChrome(
             }
 
             Box {
-                AnimatedVisibility(
-                    visible = showBottomBar,
-                    // Same rule as the Mini Player: translation, not size, so the
-                    // bar's appearance never re-measures the content above it.
+                bottomBarTransition.AnimatedVisibility(
+                    visible = { it },
+                    // Slide the bar by its full height so its top edge follows the Mini Player.
                     enter = fadeIn(
                         animationSpec = tween(CHROME_ANIMATION_MS),
                     ) + slideInVertically(
                         animationSpec = tween(CHROME_ANIMATION_MS, easing = FastOutSlowInEasing),
-                    ) { halfHeight -> halfHeight / 2 },
+                    ) { height -> height },
                     exit = fadeOut(
                         animationSpec = tween(CHROME_ANIMATION_MS),
                     ) + slideOutVertically(
                         animationSpec = tween(CHROME_ANIMATION_MS, easing = FastOutSlowInEasing),
-                    ) { halfHeight -> halfHeight / 2 },
+                    ) { height -> height },
                 ) {
                     bottomBar()
                 }
@@ -704,7 +714,9 @@ private fun BottomChrome(
         layout(constraints.maxWidth, reservedHeight) {
             val bottomBarTop = reservedHeight - bottomBarPlaceable.height
             bottomBarPlaceable.place(0, bottomBarTop)
-            miniPlayerPlaceable.place(0, bottomBarTop - miniPlayerPlaceable.height)
+            // Read the animated fraction in placement so the screen keeps its final padding.
+            val spaceBelowPlayer = (bottomBarPlaceable.height * bottomBarSpace).roundToInt()
+            miniPlayerPlaceable.place(0, reservedHeight - spaceBelowPlayer - miniPlayerPlaceable.height)
         }
     }
 }
@@ -746,10 +758,14 @@ private fun RetainedTabs(
             tabOrder.forEach { destination ->
                 key(destination) {
                     when (destination) {
-                        TopLevelDestination.TRACKS -> TracksScreen(
-                            viewModel = libraryViewModel,
-                            onOpenQueue = onOpenQueue,
-                        )
+                        TopLevelDestination.TRACKS -> CompositionLocalProvider(
+                            LocalEqualizerVisible provides (visible && selected == destination),
+                        ) {
+                            TracksScreen(
+                                viewModel = libraryViewModel,
+                                onOpenQueue = onOpenQueue,
+                            )
+                        }
 
                         TopLevelDestination.ALBUMS -> AlbumsScreen(
                             viewModel = libraryViewModel,

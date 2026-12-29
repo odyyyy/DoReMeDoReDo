@@ -319,6 +319,57 @@ class ScanCoordinatorTest {
         assertEquals(1, dao.count())
     }
 
+    @Test
+    fun newFolderCancelsOldTraversalBeforeReconciliation() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val exited = CompletableDeferred<Unit>()
+        val next = Uri.parse("content://test/tree/next")
+        val status = FakeScanStatusRepository()
+        val discovery = FakeDiscovery(success(file("new.mp3")).copy(folderUri = next))
+        discovery.beforeResult = {
+            if (discovery.calls == 1) {
+                started.complete(Unit)
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    exited.complete(Unit)
+                }
+            } else {
+                assertTrue(exited.isCompleted)
+            }
+        }
+        val coordinator = coordinator(discovery, scanStatus = status)
+        val old = async(Dispatchers.Default) { coordinator.scanFolder(FOLDER) }
+        started.await()
+        val result = coordinator.scanFolder(next)
+        old.join()
+        assertTrue(old.isCancelled)
+        assertTrue((result as ScanOutcome.Executed).state is ScanState.Completed)
+        assertEquals(2, discovery.calls)
+        assertEquals(1, metadata.reads)
+        assertEquals(1, status.markCount)
+        assertEquals(next.toString(), status.lastCompletedScan.first()?.folderUri)
+        assertTrue(dao.getAll().single().uri.endsWith("new.mp3"))
+    }
+
+    @Test
+    fun cancelledListingClosesCursorAndStopsBeforeNestedQuery() {
+        val cursor = listing("nested" to Document.MIME_TYPE_DIR, "other" to Document.MIME_TYPE_DIR)
+        var calls = 0
+        try {
+            MusicScanner(context).scanVerifiedTree(FOLDER, Uri.parse(ROOT), {
+                if (cursor.position == 0) throw CancellationException()
+            }) { _, _ ->
+                calls++
+                cursor
+            }
+            error("Expected cancellation")
+        } catch (_: CancellationException) {
+            assertTrue(cursor.isClosed)
+            assertEquals(1, calls)
+        }
+    }
+
     // --- artwork pipeline ----------------------------------------------------
 
     @Test
@@ -529,13 +580,19 @@ class ScanCoordinatorTest {
         metadata.artwork = mapOf("a.mp3" to byteArrayOf(2))
         val store = FakeArtworkStore()
         val coordinator = coordinator(FakeDiscovery(success(file("a.mp3"))), artworkStore = store)
-        assertFalse(coordinator.hasMissingArtwork())
+        val library = GetTracksUseCase(repository)()
+        assertFalse(coordinator.hasMissingArtwork(library.first()))
 
         coordinator.scanFolder(FOLDER)
-        assertFalse(coordinator.hasMissingArtwork())
+        val snapshot = library.first()
+        assertFalse(coordinator.hasMissingArtwork(snapshot))
+        val track = snapshot.single()
+        // Check the supplied snapshot, including full-size covers absent from Room.
+        assertTrue(coordinator.hasMissingArtwork(listOf(track.copy(fullArtworkUri = "missing"))))
 
         store.stored.clear()
-        assertTrue(coordinator.hasMissingArtwork())
+        assertTrue(coordinator.hasMissingArtwork(snapshot))
+        assertFalse(coordinator.hasMissingArtwork(listOf(track.copy(artworkUri = null, fullArtworkUri = null))))
     }
 
     @Test

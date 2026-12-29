@@ -119,6 +119,38 @@ class MetadataExtractorInstrumentedTest {
     }
 
     @Test
+    fun sharedArtworkIsDecodedOncePerScan() = runBlocking {
+        val picture = createJpeg(1024, 1024)
+        val files = List(16) {
+            createTaggedMp3("shared-$it.mp3", picture).toDiscoveredAudioFile("audio/mpeg")
+        }
+        val images = mutableSetOf<ByteArray>()
+        val start = System.nanoTime()
+        extractor.extractInBatches(files) { batch ->
+            batch.forEach { images += requireNotNull((it as MetadataResult.Success).metadata.artworkBytes) }
+        }
+        android.util.Log.i("LargeLibraryPerf", "decodes=${images.size} ms=${(System.nanoTime() - start) / 1_000_000}")
+        assertEquals(1, images.size)
+    }
+
+    @Test
+    fun corruptEmbeddedPictureFallsBackToSharedFolderArtwork() = runBlocking {
+        val cover = File(context.cacheDir, "fallback-cover.jpg").also {
+            createdFiles += it
+            it.writeBytes(createJpeg(512, 512))
+        }
+        val files = List(8) {
+            createTaggedMp3("fallback-$it.mp3", byteArrayOf(0, 1, 2))
+                .toDiscoveredAudioFile("audio/mpeg").copy(artworkFileUri = Uri.fromFile(cover))
+        }
+        val images = mutableSetOf<ByteArray>()
+        extractor.extractInBatches(files) { batch ->
+            batch.forEach { images += requireNotNull((it as MetadataResult.Success).metadata.artworkBytes) }
+        }
+        assertEquals(1, images.size)
+    }
+
+    @Test
     fun extractInBatches_continuesAfterMissingFile() = runBlocking {
         val goodFile = createWavFile("good.wav").toDiscoveredAudioFile()
         val missingFile = DiscoveredAudioFile(
@@ -152,16 +184,28 @@ class MetadataExtractorInstrumentedTest {
         val sizes = mutableListOf<Int>()
         val durations = mutableListOf<Long>()
 
-        extractor.extractInBatches(tracks) { batch ->
+        val opens = java.util.concurrent.atomic.AtomicInteger()
+        extractor.extractInBatches(tracks, {
+            opens.incrementAndGet()
+            android.media.MediaMetadataRetriever()
+        }) { batch ->
             sizes += batch.size
             for (result in batch) {
                 durations += (result as MetadataResult.Success).metadata.durationMs
             }
         }
 
+        assertEquals(1, opens.get())
         assertEquals(listOf(METADATA_BATCH_SIZE, 1), sizes)
         assertEquals(List(METADATA_BATCH_SIZE) { 25L }, durations.dropLast(1))
         assertEquals(1_000L - METADATA_BATCH_SIZE * 25L, durations.last())
+
+        val edited = listOf(tracks[1].copy(cueStartOffsetMs = 100L), tracks[0])
+        val results = mutableListOf<MetadataResult>()
+        extractor.extractInBatches(edited) { results.addAll(it) }
+        val metadata = results.map { (it as MetadataResult.Success).metadata }
+        assertEquals(listOf("Track 2", "Track 1"), metadata.map { it.title })
+        assertEquals(listOf(900L, 100L), metadata.map { it.durationMs })
     }
 
     private fun File.toDiscoveredAudioFile(mimeType: String = "audio/wav") = DiscoveredAudioFile(

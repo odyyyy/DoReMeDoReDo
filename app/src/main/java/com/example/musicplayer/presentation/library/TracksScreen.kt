@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -124,16 +123,16 @@ fun TracksScreen(
                 onOpenQueue = onOpenQueue,
             )
 
-            PlaybackErrorHost(
-                state = playbackError,
-                onDismiss = onDismissPlaybackError,
-            )
-
             Spacer(modifier = Modifier.height(8.dp))
 
             SearchAndSortBar(
                 query = deferredQuery,
                 onQueryChange = onQueryChange,
+            )
+
+            PlaybackErrorHost(
+                state = playbackError,
+                onDismiss = onDismissPlaybackError,
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -272,13 +271,15 @@ private fun TrackList(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        itemsIndexed(
-            items = state.rows,
-            key = { _, row -> row.uri },
+        // Key lookups include offscreen neighbours. Format only composed rows.
+        items(
+            count = state.tracks.size,
+            key = { index -> state.tracks[index].uri },
             // One row layout for the whole list: lets the lazy list reuse the
             // same composed nodes while scrolling a large library.
-            contentType = { _, _ -> TRACK_ROW_CONTENT_TYPE },
-        ) { index, row ->
+            contentType = { TRACK_ROW_CONTENT_TYPE },
+        ) { index ->
+            val row = state.rows[index]
             // Filtered per row: a track change invalidates only the row that
             // stopped being current and the one that became current, instead of
             // every visible row (which is what reading the highlight in this

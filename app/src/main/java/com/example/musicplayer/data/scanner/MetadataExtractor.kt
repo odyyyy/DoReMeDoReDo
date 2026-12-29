@@ -38,7 +38,7 @@ class MetadataExtractor @Inject constructor(
      * Reads metadata for a single file off the main thread.
      */
     suspend fun extract(file: DiscoveredAudioFile): MetadataResult =
-        withContext(ioDispatcher) { extractBlocking(file) { MediaMetadataRetriever() } }
+        withContext(ioDispatcher) { readSource(file, null) { MediaMetadataRetriever() }.resolve(file) }
 
     /**
      * Extracts one batch at a time with a scan-wide, bounded cache for artwork
@@ -47,108 +47,72 @@ class MetadataExtractor @Inject constructor(
     override suspend fun extractInBatches(
         files: List<DiscoveredAudioFile>,
         consume: suspend (List<MetadataResult>) -> Unit,
+    ) = extractInBatches(files, { MediaMetadataRetriever() }, consume)
+
+    internal suspend fun extractInBatches(
+        files: List<DiscoveredAudioFile>,
+        createRetriever: () -> MediaMetadataRetriever,
+        consume: suspend (List<MetadataResult>) -> Unit,
     ) {
         if (files.isEmpty()) return
-
         val cache = ArtworkVariantCache()
-        val dispatcher = ioDispatcher.limitedParallelism(
-            minOf(SCAN_EXTRACTION_PARALLELISM, files.size),
-        )
-        // Keep tracks from the same source adjacent. Retain all sibling offsets
-        // even when a long CUE album crosses a batch boundary.
-        val byUri = files.groupBy { baseUriOf(it) }
-        for (batch in byUri.values.asSequence().flatten().chunked(METADATA_BATCH_SIZE)) {
+        val dispatcher = ioDispatcher.limitedParallelism(minOf(SCAN_EXTRACTION_PARALLELISM, files.size))
+        // Only the active batch (and a source spanning its boundary) retains artwork.
+        val reads = files.groupBy { baseUriOf(it) }.values.asSequence().flatMap { group ->
+            val source = lazy { readSource(group.first(), cache, createRetriever) }
+            val nextOffsets = if (group.size == 1) emptyMap() else {
+                val sorted = group.sortedBy { it.cueStartOffsetMs }
+                sorted.zipWithNext { file, next -> file.uri to next.cueStartOffsetMs }.toMap()
+            }
+            group.asSequence().map { file ->
+                { source.value.resolve(file, group.size > 1, nextOffsets[file.uri]) }
+            }
+        }
+        for (batch in reads.chunked(METADATA_BATCH_SIZE)) {
             val results = coroutineScope {
-                batch.map { file ->
-                    val siblings = byUri.getValue(baseUriOf(file)).filter { it !== file }
-                    async(dispatcher) {
-                        extractBlocking(
-                            file = file,
-                            cueSiblings = siblings,
-                            createRetriever = { MediaMetadataRetriever() },
-                            artworkCache = cache,
-                        )
-                    }
-                }.awaitAll()
+                batch.map { read -> async(dispatcher) { read() } }.awaitAll()
             }
             consume(results)
         }
     }
 
-    /**
-     * Blocking variant of [extract], exposed for tests and for callers that
-     * already run on a background dispatcher.
-     *
-     * @param createRetriever Supplies a retriever; production uses
-     *   [MediaMetadataRetriever], tests can supply a fake.
-     */
-    internal fun extractBlocking(
+    private fun baseUriOf(file: DiscoveredAudioFile): Uri =
+        file.uri.buildUpon().fragment(null).build()
+
+    private fun readSource(
         file: DiscoveredAudioFile,
-        cueSiblings: List<DiscoveredAudioFile> = emptyList(),
-        artworkCache: ArtworkVariantCache? = null,
+        artworkCache: ArtworkVariantCache?,
         createRetriever: () -> MediaMetadataRetriever,
-    ): MetadataResult {
+    ): Result<SourceMetadata> {
         var retriever: MediaMetadataRetriever? = null
         return try {
             retriever = createRetriever()
-            // CUE split tracks carry a `#cue/<n>` fragment for row uniqueness;
-            // strip it so MediaMetadataRetriever opens the underlying file.
             retriever.setDataSource(context, baseUriOf(file))
-            MetadataResult.Success(
-                file = file,
-                metadata = readMetadata(
-                    file = file,
-                    retriever = retriever,
-                    artworkCache = artworkCache,
-                    cueSiblings = cueSiblings,
-                ),
-            )
+            Result.success(readMetadata(file, retriever, artworkCache))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            MetadataResult.Failure(
-                file = file,
-                error = e,
-                message = "Failed to read metadata for '${file.name}': " +
-                    (e.localizedMessage ?: e.message ?: "unknown error"),
-            )
+            Result.failure(e)
         } finally {
-            // release() is allowed to throw on some platform versions; a failed
-            // release must not turn a successful extraction into a failure.
             retriever?.let { runCatching { it.release() } }
         }
     }
 
-    /** URI of the underlying audio file, with any CUE split fragment removed. */
-    private fun baseUriOf(file: DiscoveredAudioFile): Uri =
-        file.uri.buildUpon().fragment(null).build()
-
-    /**
-     * Blocking extraction exposed for tests.
-     */
-    internal fun extractAllBlocking(
-        files: List<DiscoveredAudioFile>,
-        artworkCache: ArtworkVariantCache? = null,
-        createRetriever: () -> MediaMetadataRetriever,
-    ): List<MetadataResult> {
-        val byUri = files.groupBy { baseUriOf(it).toString() }
-        return files.map { file ->
-            val siblings = (byUri[baseUriOf(file).toString()] ?: emptyList()).filter { it !== file }
-            extractBlocking(
-                file = file,
-                cueSiblings = siblings,
-                artworkCache = artworkCache,
-                createRetriever = createRetriever,
-            )
-        }
-    }
+    private data class SourceMetadata(
+        val title: String?,
+        val artist: String?,
+        val album: String?,
+        val duration: Long,
+        val track: String?,
+        val disc: String?,
+        val artwork: ArtworkVariants,
+    )
 
     private fun readMetadata(
         file: DiscoveredAudioFile,
         retriever: MediaMetadataRetriever,
         artworkCache: ArtworkVariantCache?,
-        cueSiblings: List<DiscoveredAudioFile>,
-    ): TrackMetadata {
+    ): SourceMetadata {
         val rawTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
         val rawArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
             ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
@@ -164,50 +128,43 @@ class MetadataExtractor @Inject constructor(
             file = file,
             artworkCache = artworkCache,
         )
+        return SourceMetadata(
+            rawTitle, rawArtist, rawAlbum, parseDurationMs(rawDuration), rawTrackNumber, rawDiscNumber, artwork,
+        )
+    }
 
-        // A cue sheet is the authoritative source for a track's identity when
-        // the audio file's own tags are missing. Prefer the cue's title,
-        // artist and album for cue-described tracks; fall back to the file's
-        // tags otherwise. A single-file cue sheet (several cue tracks sharing
-        // one audio file) additionally derives each track's duration from the
-        // gap to the next cue track.
-        val isCueDescribed = file.cueTitle != null ||
-            file.cueAlbum != null ||
-            file.cueArtist != null ||
-            cueSiblings.isNotEmpty()
-        val title = if (isCueDescribed) {
-            file.cueTitle?.takeIf { it.isNotBlank() } ?: resolveTitle(rawTitle, file.name)
-        } else {
-            resolveTitle(rawTitle, file.name)
+    private fun Result<SourceMetadata>.resolve(
+        file: DiscoveredAudioFile,
+        split: Boolean = false,
+        nextOffset: Long? = null,
+    ): MetadataResult {
+        val source = getOrElse { error ->
+            return MetadataResult.Failure(
+                file = file,
+                error = error,
+                message = "Failed to read metadata for '${file.name}': " +
+                    (error.localizedMessage ?: error.message ?: "unknown error"),
+            )
         }
-        val resolvedArtist = if (isCueDescribed) {
-            file.cueArtist?.takeIf { it.isNotBlank() } ?: rawArtist
+        val duration = if (split) {
+            cueTrackDurationMs(file.cueStartOffsetMs, nextOffset, source.duration)
         } else {
-            rawArtist
+            source.duration
         }
-        val resolvedAlbum = if (isCueDescribed) {
-            file.cueAlbum?.takeIf { it.isNotBlank() } ?: rawAlbum
-        } else {
-            rawAlbum
-        }
-        val durationMs = if (isCueDescribed && cueSiblings.isNotEmpty()) {
-            cueDurationMs(file, cueSiblings, parseDurationMs(rawDuration))
-        } else {
-            parseDurationMs(rawDuration)
-        }
-        return buildMetadata(
+        val metadata = buildMetadata(
             fileName = file.name,
-            rawTitle = title,
-            rawArtist = resolvedArtist,
-            rawAlbum = resolvedAlbum,
-            rawDuration = durationMs.toString(),
-            rawTrackNumber = rawTrackNumber,
-            rawDiscNumber = rawDiscNumber,
+            rawTitle = file.cueTitle?.takeIf { it.isNotBlank() } ?: resolveTitle(source.title, file.name),
+            rawArtist = file.cueArtist?.takeIf { it.isNotBlank() } ?: source.artist,
+            rawAlbum = file.cueAlbum?.takeIf { it.isNotBlank() } ?: source.album,
+            rawDuration = duration.toString(),
+            rawTrackNumber = source.track,
+            rawDiscNumber = source.disc,
             cueTrackNumber = file.cueTrackNumber,
             cueDiscNumber = file.cueDiscNumber,
-            artworkBytes = artwork.thumbnail,
-            fullArtworkBytes = artwork.full,
+            artworkBytes = source.artwork.thumbnail,
+            fullArtworkBytes = source.artwork.full,
         )
+        return MetadataResult.Success(file, metadata)
     }
 
     /**
@@ -246,32 +203,19 @@ class MetadataExtractor @Inject constructor(
         embedded: ByteArray,
         artworkCache: ArtworkVariantCache?,
     ): ArtworkVariants? {
-        if (artworkCache == null) {
-            return try {
-                extractArtworkVariants(embedded)
-            } catch (_: Exception) {
-                null
-            }
-        }
-
-        val key = embeddedArtworkKey(embedded)
-        artworkCache.get(key)?.let { return it }
-
-        return try {
-            extractArtworkVariants(embedded).also { variants ->
-                // Cache only successfully decoded artwork: a corrupt picture
-                // must still fall back to the folder cover on the next track.
-                if (variants.thumbnail != null) artworkCache.put(key, variants)
-            }
+        fun decode(): ArtworkVariants? = try {
+            extractArtworkVariants(embedded).takeIf { it.thumbnail != null }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
+        if (artworkCache == null) return decode()
+        return artworkCache.getOrLoad(embeddedArtworkKey(embedded), ::decode)
     }
 
     /**
-     * Reads a folder cover document, reusing the decode for every track in the
-     * same folder. A missing or unreadable cover is cached as empty so the scan
-     * does not reopen the same document for each track.
+     * Share folder decodes, but leave failed reads eligible for a later retry.
      */
     private fun readFolderArtwork(
         artworkUri: Uri,
@@ -280,11 +224,7 @@ class MetadataExtractor @Inject constructor(
         if (artworkCache == null) return readArtworkFileVariants(artworkUri)
 
         val key = ArtworkVariantCache.Key(embedded = false, value = artworkUri.toString())
-        artworkCache.get(key)?.let { return it }
-
-        return (readArtworkFileVariants(artworkUri) ?: EMPTY_ARTWORK).also { variants ->
-            artworkCache.put(key, variants)
-        }
+        return artworkCache.getOrLoad(key) { readArtworkFileVariants(artworkUri) }
     }
 
     /** Content-addressed cache key for an embedded picture. */
@@ -674,26 +614,6 @@ class MetadataExtractor @Inject constructor(
     }
 }
 
-/**
- * Computes the duration of a cue-split track from its start offset and the
- * start offsets of its siblings sharing the same audio file. The last track
- * runs to the end of the file.
- */
-internal fun cueDurationMs(
-    file: DiscoveredAudioFile,
-    siblings: List<DiscoveredAudioFile>,
-    fileDurationMs: Long,
-): Long {
-    val all = (siblings + listOf(file)).sortedBy { it.cueStartOffsetMs }
-    val myIndex = all.indexOfFirst { it.uri == file.uri }
-    if (myIndex < 0 || all.size < 2) return fileDurationMs.coerceAtLeast(0)
-
-    return cueTrackDurationMs(
-        startOffsetMs = file.cueStartOffsetMs,
-        nextStartOffsetMs = all.getOrNull(myIndex + 1)?.cueStartOffsetMs,
-        fileDurationMs = fileDurationMs,
-    )
-}
 
 /**
  * Duration of one cue track from its own start, the next track's start, and the

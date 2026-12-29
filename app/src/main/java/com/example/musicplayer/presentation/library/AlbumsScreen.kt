@@ -75,7 +75,7 @@ fun AlbumsScreen(
                 onOpenQueue = onOpenQueue,
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Albums are filtered by the same search field as the track list.
             SearchAndSortBar(

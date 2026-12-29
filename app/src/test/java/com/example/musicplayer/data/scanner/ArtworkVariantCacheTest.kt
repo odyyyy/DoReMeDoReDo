@@ -71,6 +71,28 @@ class ArtworkVariantCacheTest {
         assertNotNull(cache.get(key("shared")))
     }
 
+    @Test
+    fun failedDecodeCanRetryAndOtherKeysCanLoadConcurrently() {
+        val cache = ArtworkVariantCache()
+        val cover = key("cover")
+        assertNull(cache.getOrLoad(cover) { null })
+        val other = variants(2, 4)
+        val expected = variants(1, 3)
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            assertSame(expected, cache.getOrLoad(cover) {
+                val independent = executor.submit<ArtworkVariants?> {
+                    cache.getOrLoad(key("other")) { other }
+                }
+                assertSame(other, independent.get(5, java.util.concurrent.TimeUnit.SECONDS))
+                expected
+            })
+            assertSame(expected, cache.getOrLoad(cover) { error("Unexpected second decode") })
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
     private fun key(value: String) = ArtworkVariantCache.Key(embedded = true, value = value)
 
     private fun variants(thumbnailSize: Int, fullSize: Int) = ArtworkVariants(

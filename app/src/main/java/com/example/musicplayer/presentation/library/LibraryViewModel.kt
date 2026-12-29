@@ -216,6 +216,8 @@ class LibraryViewModel @Inject constructor(
             ) { availability, scanState, completedScan ->
                 LibrarySnapshot(availability, scanState, completedScan)
             }.collectLatest { (availability, scanState, completedScan) ->
+                val availableUri = (availability as? FolderAvailability.Available)?.folder?.uri
+                if (availableUri != scanFolderUri) scanJob?.cancel()
                 when (availability) {
                     // Revoked folders keep their indexed records: only the
                     // recovery UI changes, nothing is deleted from Room.
@@ -365,13 +367,12 @@ class LibraryViewModel @Inject constructor(
             // affected tracks, instead of showing placeholders until the user
             // finds Rescan.
             if (!artworkRepairChecked) {
-                // Let Room deliver the initial list before querying cover references.
-                // A folder change cancels this wait through collectLatest.
                 tracksUiState.first { it is TracksUiState.Ready }
+                // The replayed library includes tracks hidden by the current search.
+                // Reuse it instead of querying both artwork columns again on startup.
+                val missing = scanMusicFolderUseCase.hasMissingArtwork(library.first().tracks)
                 artworkRepairChecked = true
-                if (scanMusicFolderUseCase.hasMissingArtwork()) {
-                    startScan(folder)
-                }
+                if (missing) startScan(folder)
             }
             return
         }
@@ -395,6 +396,9 @@ class LibraryViewModel @Inject constructor(
         return current.scanSummary
     }
 
+    private var scanJob: Job? = null
+    private var scanFolderUri: String? = null
+
     /**
      * Runs a scan of [folder].
      *
@@ -403,9 +407,10 @@ class LibraryViewModel @Inject constructor(
      *   silent artwork repair do not interrupt the first run with a popup.
      */
     private fun startScan(folder: SelectedFolder, announceResult: Boolean = false) {
-        // Launched on viewModelScope (not inside the state collector) so a
-        // running scan survives further folder/state re-emissions.
-        viewModelScope.launch {
+        // Keep the scan independent of scan-state re-emissions from collectLatest.
+        if (scanFolderUri == folder.uri && scanJob?.isActive == true) return
+        scanFolderUri = folder.uri
+        scanJob = viewModelScope.launch {
             when (val outcome = scanMusicFolderUseCase(Uri.parse(folder.uri))) {
                 is ScanOutcome.Executed -> {
                     // A completed scan may have added, replaced, or removed

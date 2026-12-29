@@ -237,6 +237,7 @@ class PlayerController @Inject constructor(
         val index = startIndex.coerceIn(0, tracks.lastIndex)
         lastError = null
         queueJob?.cancel()
+        pendingCommands.removeAll { it.replacesQueue }
 
         if (tracks.size <= SYNCHRONOUS_QUEUE_BUILD_LIMIT) {
             applyQueue(
@@ -274,6 +275,7 @@ class PlayerController @Inject constructor(
 
         lastError = null
         queueJob?.cancel()
+        pendingCommands.removeAll { it.replacesQueue }
 
         if (tracks.size <= SYNCHRONOUS_QUEUE_BUILD_LIMIT) {
             applyQueue(
@@ -303,7 +305,7 @@ class PlayerController @Inject constructor(
         items: List<MediaItem>,
         index: Int,
     ) {
-        withController { mediaController ->
+        withController(replacesQueue = true) { mediaController ->
             // The default start position is correct for every item: a CUE split
             // track's default position is its clip start (see Track.toMediaItem),
             // and a regular track starts at zero.
@@ -521,6 +523,7 @@ class PlayerController @Inject constructor(
     private fun withController(
         successMessage: String? = null,
         failureMessage: String? = null,
+        replacesQueue: Boolean = false,
         command: (MediaController) -> Unit,
     ) {
         val mediaController = controller
@@ -529,7 +532,7 @@ class PlayerController @Inject constructor(
             return
         }
 
-        pendingCommands += PendingCommand(successMessage, failureMessage, command)
+        pendingCommands += PendingCommand(successMessage, failureMessage, replacesQueue, command)
         connect()
     }
 
@@ -674,8 +677,10 @@ class PlayerController @Inject constructor(
                     ?: return@addListener
                 if (order.size != mediaController.mediaItemCount) return@addListener
 
+                if (cachedQueue.size != order.size) return@addListener
                 shuffleOrder = order
-                publish(mediaController, QueueRefresh.Full)
+                cachedQueue = cachedQueue.inShuffleOrder(order, mediaController.currentMediaItemIndex)
+                _state.value = _state.value.copy(queue = cachedQueue)
             },
             ContextCompat.getMainExecutor(context),
         )
@@ -702,7 +707,7 @@ class PlayerController @Inject constructor(
             return PlaybackQueue(
                 items = items,
                 currentIndex = currentDisplay,
-                playlistIndices = order.toList(),
+                playlistIndices = order.asList(),
             )
         }
 
@@ -785,12 +790,10 @@ class PlayerController @Inject constructor(
         const val POSITION_UPDATE_INTERVAL_MS = 500L
 
         /**
-         * Queues up to this size are built on the caller's thread. Building a few
-         * hundred media items is cheaper than a dispatcher round-trip; above it
-         * the build moves off the main thread so a whole-library tap does not
-         * block the frame.
+         * Keep album-sized selections immediate. Larger conversions can exceed
+         * a frame on Main and already support cancellation on Default.
          */
-        const val SYNCHRONOUS_QUEUE_BUILD_LIMIT = 500
+        const val SYNCHRONOUS_QUEUE_BUILD_LIMIT = 100
     }
 
     /**
@@ -800,6 +803,7 @@ class PlayerController @Inject constructor(
     private class PendingCommand(
         val successMessage: String?,
         val failureMessage: String?,
+        val replacesQueue: Boolean,
         val command: (MediaController) -> Unit,
     )
 

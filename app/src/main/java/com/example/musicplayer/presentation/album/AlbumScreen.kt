@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -138,11 +137,13 @@ internal fun AlbumScreen(
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        itemsIndexed(
-                            items = state.rows,
-                            key = { _, row -> row.uri },
-                            contentType = { _, _ -> "albumTrack" },
-                        ) { index, row ->
+                        // Key lookups include offscreen neighbours. Format only composed rows.
+                        items(
+                            count = state.tracks.size,
+                            key = { index -> state.tracks[index].uri },
+                            contentType = { "albumTrack" },
+                        ) { index ->
+                            val row = state.rows[index]
                             // Per-row filter: a track change invalidates only the
                             // row that stopped being current and the one that
                             // became current, not every visible row.

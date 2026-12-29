@@ -2691,3 +2691,61 @@ Remove the stutter and flash that occurred only when returning from the playback
 
 - Extended both full-width slides from 220 ms to 340 ms and reduced peak speed. The outgoing screen, retained tabs and Now Playing overlay use the same easing. Back transitions are unchanged.
 - Debug assembly, debug unit tests and the AlbumOpeningTest emulator run passed. Frame pacing remains unmeasured.
+
+## Task 50 — P2 performance follow-ups
+
+**Status:** Implemented
+
+- P17 cancels obsolete traversal and serializes folder replacement. P12 shares one metadata and artwork read across CUE splits. P08 reorders cached queue entries by playlist slot. P11 was already complete.
+- Both debug APKs assembled. All 154 unit tests and 57 focused API 37 tests passed. Debug lint retains the existing PlaybackService WrongConstant error. Runtime measurements remain pending in [the performance plan](PERFORMANCE_PLAN.md).
+
+## Task 51 — P3 performance follow-ups
+
+**Status:** Implemented and checked on API 37
+
+- P10 aligns the title index with library ordering in Room v8. P13 shares concurrent cover decodes. P14 pauses the hidden Tracks equalizer. P15 already waits for ready rows and uses a directory inventory. P16 moves queue conversions above 100 tracks off Main.
+- Debug app and test APKs assembled. All 155 unit tests and 77 focused emulator tests passed. Debug lint still flags the existing PlaybackService WrongConstant. See [the performance plan](PERFORMANCE_PLAN.md) for mixed query timings and outstanding release measurements.
+
+## Task 52 — Establish a comparable performance baseline
+
+**Status:** IN PROGRESS
+
+- The fresh debug unit suite passed all 155 tests across 25 suites with no skips. Both full API 37 connected runs passed, with 120 passes and no skips in the counted rerun. API 26 reported 118 passes, two failures and no skips. Both failures also reproduced in a focused rerun because the API 26 test fixture targets an unsupported MediaStore URI. Neither case reached playback.
+- Focused API 37 reruns reproduced unreadable-track recovery and shuffle/repeat failures. The recovery timeout occurred with no Next item in shuffle traversal. Shuffle/repeat observed a different current media ID after appending.
+- The optimized, non-debuggable release APK built successfully. Debug lint still reports the existing `WrongConstant` at PlaybackService.kt:375.
+- Recorded historical comparison candidates and smoke measurements. The 10k-row debug query took 118 ms on API 37 and 230 ms on API 26, with one sample per environment. Generated and checked empty, 500-, 1k-, 5k- and 10k-track fixture profiles and recorded the release measurement procedure in the [baseline section](PERFORMANCE_PLAN.md#first--establish-a-comparable-baseline).
+- Outstanding work includes API 26 content-URI playback coverage, API 37 playback test stability, separately buildable predecessors for local changes and matched release runtime samples.
+
+## Task 53 — Verify Priority 1 index and playback protection
+
+**Status:** Partial verification
+
+- Reproduced an obsolete queue submission before controller connection and fixed it by dropping superseded pending replacements when the user selects another queue. After the fix, all eight focused API 26 tests passed.
+- The API 37 focused debug run passed 56 of 57 tests. The folder preference revalidation test timed out on API 37 and passed on API 26.
+- After the fix, the debug, Android test and optimized release APKs built successfully. All 155 debug unit tests passed and the diff passed whitespace checks.
+- The optimized release smoke run indexed and reopened 1,000 tracks with a persisted SAF read grant. An unchanged rescan retained all 1,000 tracks. The trace and memory samples are recorded in [the Priority 1 verification record](PERFORMANCE_PLAN.md#priority-1-verification-record). Host memory pressure stopped the 10k fixture transfer. The full fault-injection and memory matrix remains open.
+
+## Task 54 — Reduce cold-start and first-navigation stalls
+
+**Status:** Implemented, runtime verification partial
+
+- On API 37, first visits to Albums, Settings and Tracks stalled even with five indexed tracks and no covers. Compiling the original release APK with `speed` instead of `verify` reduced the first tab pass's median frame from 81 to 34 ms in one diagnostic run. This implicates cold code execution. It does not establish a fixed minute-long delay or rule out storage or system load.
+- Captured ART profiles on a non-debuggable, unminified release variant with a persisted folder. The startup profile contains 246 app classes observed on cold open. The baseline profile contains 1,135 app rules for launch, tab switches, opening Queue and Back. Excluded generated external synthetic names and the replaced artwork query path. For regeneration, use an unobfuscated build, skip profile installation, clear app profiles, capture with `pm dump-profiles --dump-classes-and-methods` before and after navigation and filter to app descriptors. Production release optimization remains enabled.
+- Tracks and Album now derive lazy keys from track URIs without requesting formatted rows for offscreen neighbours. The artwork check deduplicates thumbnail and full-size references from the unfiltered shared snapshot on IO. This avoids a second Room query with two table reads and preserves automatic repair.
+- Debug, release and Android test assemblies passed. All 155 debug unit tests and four focused API 37 tests passed (snapshot artwork repair, album opening and both retained-tab tests). Verified the merged profile inputs and ART `speed-profile` state after explicit ProfileInstaller installation and compilation.
+- Repeated the same optimized APK without reinstalling, in profile / verify / verify / profile order. Cold starts took 2329 / 2107 / 2254 / 1846 ms. Initial tab-pass frame p50 was 73 / 77 / 73 / 77 ms, p90 was 150 / 105 / 250 / 300 ms. An extra frame-stats run recorded a maximum HandleInputStart-to-SyncQueued interval during the tab pass of 67 ms with profile, 91 ms with verify and 61 ms with speed. These are elapsed intervals including scheduling. The emulator had substantial system stalls. No consistent end-to-end gain established. The comparison tests compilation modes, not the incremental contribution of the app profile over the library profiles.
+- Outstanding verification includes the reported first minute on representative libraries with artwork and a restored session, repeated under stable load. Local [frame stats](build/library-launch-frames.txt) and [comparison](build/library-launch-comparison.txt) are disposable build outputs.
+
+## Task 55 — Align library search fields
+
+**Status:** DONE
+
+- Matched the gap below the shared header at 8 dp on Tracks and Albums. Playback errors now appear below the Tracks search field so its position stays fixed.
+- Compared both Compose layouts through the search field. The padding, header and spacers match.
+
+## Task 56 — Animate the Mini Player when opening an album
+
+**Status:** DONE
+
+- Slide the Mini Player and bottom navigation together over 200 ms when entering or leaving album details. Read the animated offset during placement and reserve the destination's content padding up front.
+- Release, debug and Android test builds passed. All 155 debug unit tests passed. The focused Compose test passed on API 37 and checked intermediate and final positions in both directions.

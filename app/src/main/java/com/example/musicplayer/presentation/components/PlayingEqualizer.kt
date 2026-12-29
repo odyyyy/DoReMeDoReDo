@@ -3,6 +3,7 @@ package com.example.musicplayer.presentation.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
@@ -28,6 +29,9 @@ private const val BAR_PHASE_STEP = 1.9f
  */
 private const val LEVEL_RADIANS_PER_SECOND = 7.0f
 
+/** Retained tabs can stay composed while their contents are hidden. */
+internal val LocalEqualizerVisible = compositionLocalOf { true }
+
 /** Shortest bar height, as a fraction of the icon height. */
 private const val MIN_LEVEL = 0.28f
 
@@ -52,7 +56,9 @@ fun PlayingEqualizer(
 ) {
     val phase = remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(Unit) {
+    val visible = LocalEqualizerVisible.current
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
         // Time, not tick count: a dropped frame must not slow the wave down.
         val startNanos = withFrameNanos { it }
         while (true) {

@@ -8,7 +8,7 @@ package com.example.musicplayer.data.scanner
  * re-encoding both JPEG variants once per track is the most expensive part of a
  * (re)scan, so the extractor reuses the result while a batch is running.
  *
- * The cache belongs to one batch rather than to the [MetadataExtractor]
+ * The cache belongs to one scan rather than to the [MetadataExtractor]
  * singleton, so images are released when extraction finishes. The byte cap
  * keeps peak memory bounded even when a library has many large covers; the
  * entry cap and access-order eviction keep small caches cheap to scan.
@@ -25,6 +25,24 @@ internal class ArtworkVariantCache(
     ) {}
 
     private var totalBytes = 0L
+    private val pending = mutableMapOf<Key, Lazy<Result<ArtworkVariants?>>>()
+
+    /** The first worker decodes outside the LRU lock. Only matching keys wait. */
+    fun getOrLoad(key: Key, load: () -> ArtworkVariants?): ArtworkVariants? {
+        val work = synchronized(this) {
+            get(key)?.let { return it }
+            pending.getOrPut(key) {
+                lazy { runCatching { load()?.also { put(key, it) } } }
+            }
+        }
+        return try {
+            work.value.getOrThrow()
+        } finally {
+            synchronized(this) {
+                if (pending[key] === work) pending.remove(key)
+            }
+        }
+    }
 
     /** Lookups answered from the cache; exposed for unit tests. */
     var hits: Int = 0
@@ -73,7 +91,7 @@ internal class ArtworkVariantCache(
     }
 
     /**
-     * Identity of one artwork source within a batch.
+     * Identity of one artwork source within a scan.
      *
      * @property embedded True for a picture carried by the audio file itself,
      *   false for a folder cover document.

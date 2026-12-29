@@ -75,4 +75,17 @@ class PlaybackQueueTest {
         assertEquals(0, queue.playlistIndexAt(1))
         assertEquals(1, queue.playlistIndexAt(2))
     }
+
+    @Test
+    fun orderRepliesReuseDuplicateSlotsAcrossReshuffles() {
+        val tracks = List(10_000) { item("duplicate") }
+        val reverse = IntArray(tracks.size) { tracks.lastIndex - it }
+        val shuffled = PlaybackQueue(tracks).inShuffleOrder(reverse, 3)
+        assertTrue(shuffled.currentItem === tracks[3])
+        val next = shuffled.inShuffleOrder(IntArray(tracks.size) { (it + 1) % tracks.size }, 0)
+        assertEquals(tracks.lastIndex, next.currentIndex)
+        next.items.forEachIndexed { display, track ->
+            assertTrue(track === tracks[(display + 1) % tracks.size])
+        }
+    }
 }

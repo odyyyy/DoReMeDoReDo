@@ -2,6 +2,7 @@ package com.example.musicplayer.data.scanner
 
 import android.content.Context
 import android.database.Cursor
+import android.os.CancellationSignal
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
@@ -10,7 +11,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -109,6 +113,8 @@ class MusicScanner @Inject constructor(
     override suspend fun scanFolder(folderUri: Uri): ScanResult = withContext(ioDispatcher) {
         val rootDoc = try {
             DocumentFile.fromTreeUri(context, folderUri)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             return@withContext ScanResult.Failure(
                 folderUri = folderUri,
@@ -133,8 +139,15 @@ class MusicScanner @Inject constructor(
             )
         }
 
-        scanVerifiedTree(folderUri, rootDoc.uri) { uri, projection ->
-            context.contentResolver.query(uri, projection, null, null, null)
+        suspendCancellableCoroutine<ScanResult> { continuation ->
+            val signal = CancellationSignal()
+            continuation.invokeOnCancellation { signal.cancel() }
+            val checkpoint = { continuation.context.ensureActive() }
+            val result = scanVerifiedTree(folderUri, rootDoc.uri, checkpoint) { uri, projection ->
+                checkpoint()
+                context.contentResolver.query(uri, projection, null, null, null, signal)
+            }
+            continuation.resume(result)
         }
     }
 
@@ -142,6 +155,7 @@ class MusicScanner @Inject constructor(
     internal fun scanVerifiedTree(
         folderUri: Uri,
         rootDocumentUri: Uri,
+        checkpoint: () -> Unit = {},
         query: (Uri, Array<String>?) -> Cursor?,
     ): ScanResult {
         val startTime = System.currentTimeMillis()
@@ -150,11 +164,12 @@ class MusicScanner @Inject constructor(
         var totalFilesScanned = 0
 
         fun traverse(dirUri: Uri, currentDepth: Int) {
+            checkpoint()
             if (currentDepth > MAX_DIRECTORY_DEPTH) {
                 throw IOException("Exceeded maximum directory depth in folder '${dirUri.lastPathSegment}'")
             }
             val entries = try {
-                listChildren(folderUri, dirUri, query)
+                listChildren(folderUri, dirUri, checkpoint, query)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -168,9 +183,10 @@ class MusicScanner @Inject constructor(
 
             // A cue sheet next to the audio files can define the album order
             // even when the files themselves carry no track number.
-            val cueHints = readCueHints(entries, warnings)
+            val cueHints = readCueHints(entries, warnings, checkpoint)
 
             for (entry in entries) {
+                checkpoint()
                 if (entry.isDirectory) {
                     traverse(entry.uri, currentDepth + 1)
                 } else if (isAudioCandidateByNameAndMime(entry.name, entry.mimeType)) {
@@ -180,6 +196,7 @@ class MusicScanner @Inject constructor(
                     // cue track so each becomes a separate playable entry.
                     if (cueFile != null && cueFile.tracks.size > 1) {
                         for (cueTrack in cueFile.tracks) {
+                            checkpoint()
                             // Give every split track a unique URI so it
                             // persists as its own Room row instead of
                             // collapsing onto the shared audio file. The
@@ -259,6 +276,7 @@ class MusicScanner @Inject constructor(
     private fun listChildren(
         treeUri: Uri,
         dirUri: Uri,
+        checkpoint: () -> Unit,
         query: (Uri, Array<String>?) -> Cursor?,
     ): List<ScannedDocument> {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
@@ -278,11 +296,14 @@ class MusicScanner @Inject constructor(
         ) ?: throw IOException("Provider did not return a child listing for $dirUri")
 
         return listing.use { cursor ->
+            checkpoint()
             requireCompleteCursor(cursor)
             val idIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val readEntry = documentReader(cursor)
             val documents = ArrayList<ScannedDocument>(cursor.count)
-            while (cursor.moveToNext()) {
+            while (true) {
+                checkpoint()
+                if (!cursor.moveToNext()) break
                 val id = cursor.getString(idIndex)?.takeIf { it.isNotBlank() }
                     ?: throw IOException("Missing document ID in $dirUri")
                 val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
@@ -341,10 +362,12 @@ class MusicScanner @Inject constructor(
     private fun readCueHints(
         files: List<ScannedDocument>,
         warnings: MutableList<String>,
+        checkpoint: () -> Unit,
     ): Map<String, CueFileInfo> {
         val hints = mutableMapOf<String, CueFileInfo>()
 
         for (file in files) {
+            checkpoint()
             if (file.isDirectory) continue
             if (file.name.substringAfterLast('.', "").lowercase(Locale.ROOT) != CUE_EXTENSION) {
                 continue
@@ -352,7 +375,7 @@ class MusicScanner @Inject constructor(
 
             // An unreadable sheet may define existing track IDs. Treat that
             // as incomplete discovery so those tracks survive a retry.
-            val text = readCueText(file.uri)
+            val text = readCueText(file.uri, checkpoint)
             try {
                 val sheet = CueSheetParser.parse(text)
 
@@ -388,12 +411,13 @@ class MusicScanner @Inject constructor(
     }
 
     /** Reads a cue sheet within the existing scan size limit. */
-    private fun readCueText(uri: Uri): String {
+    private fun readCueText(uri: Uri, checkpoint: () -> Unit): String {
         val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
             val output = ByteArrayOutputStream()
             val chunk = ByteArray(8 * 1024)
             var total = 0
             while (total < MAX_CUE_BYTES) {
+                checkpoint()
                 val read = stream.read(chunk)
                 if (read < 0) break
                 output.write(chunk, 0, read)

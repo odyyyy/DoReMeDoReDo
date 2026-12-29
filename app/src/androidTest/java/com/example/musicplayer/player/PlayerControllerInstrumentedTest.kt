@@ -535,6 +535,53 @@ class PlayerControllerInstrumentedTest {
         assertEquals("album-42", state.currentTrack?.albumId)
     }
 
+    @Test
+    fun rapidSelectionsBeforeConnectionNeverPublishTheObsoleteTrack() = runBlocking {
+        val obsolete = wavTrack("pending-a", "Obsolete")
+        val latest = wavTrack("pending-b", "Latest")
+        val published = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val pendingController = withContext(Dispatchers.Main) {
+            PlayerController(context, UserMessageBus())
+        }
+        val observer = launch(Dispatchers.Unconfined) {
+            pendingController.state.collect { state ->
+                state.currentTrack?.mediaId?.let(published::add)
+            }
+        }
+        try {
+            withContext(Dispatchers.Main) {
+                pendingController.setQueue(listOf(obsolete), 0)
+                pendingController.setQueue(listOf(latest), 0)
+            }
+            withTimeout(PLAYBACK_TIMEOUT_MS) {
+                pendingController.state.first { it.isPlaying && it.currentTrack?.mediaId == latest.uri }
+            }
+            withContext(Dispatchers.Main) {
+                assertTrue("Obsolete selection reached the player: $published", obsolete.uri !in published)
+            }
+        } finally {
+            pendingController.pause()
+            observer.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun rapidQueueReplacementKeepsLatestSelectionAndOrder() = runBlocking {
+        withTimeout(CONNECT_TIMEOUT_MS) { controller.state.first { it.isConnected } }
+        val first = wavTrack("replace-a", "A")
+        val second = wavTrack("replace-b", "B")
+        val selection = List(101) { if (it == 42) second else first }
+        withContext(Dispatchers.Main) {
+            controller.setQueue(List(500) { first }, 0)
+            controller.setQueue(selection, 42)
+        }
+        val state = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { it.isPlaying && it.queue.size == selection.size }
+        }
+        assertEquals(second.uri, state.currentTrack?.mediaId)
+        assertEquals(selection.map { it.uri }, state.queue.items.map { it.mediaId })
+    }
+
     /**
      * Selecting a queue item jumps playback to it and starts it, and an
      * out-of-bounds index is ignored instead of disturbing playback.

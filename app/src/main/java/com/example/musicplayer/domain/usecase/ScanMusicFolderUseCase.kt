@@ -4,6 +4,7 @@ import android.net.Uri
 import com.example.musicplayer.data.scanner.ScanCoordinator
 import com.example.musicplayer.data.scanner.ScanOutcome
 import com.example.musicplayer.data.scanner.ScanState
+import com.example.musicplayer.domain.model.Track
 import kotlinx.coroutines.flow.StateFlow
 import javax.inject.Inject
 
@@ -37,5 +38,6 @@ class ScanMusicFolderUseCase @Inject constructor(
      * not the excluded artwork directory. Running the scan then regenerates the
      * covers.
      */
-    suspend fun hasMissingArtwork(): Boolean = scanCoordinator.hasMissingArtwork()
+    suspend fun hasMissingArtwork(tracks: List<Track>): Boolean =
+        scanCoordinator.hasMissingArtwork(tracks)
 }

@@ -51,4 +51,17 @@ data class PlaybackQueue(
      */
     fun withCurrentIndex(index: Int): PlaybackQueue =
         if (currentIndex == index) this else copy(currentIndex = index)
+
+    /** Reorder the existing projections by playlist slot, including duplicate tracks. */
+    internal fun inShuffleOrder(order: IntArray, current: Int): PlaybackQueue {
+        require(order.size == size)
+        val positions = if (playlistIndices.isEmpty()) null else IntArray(size).also { inverse ->
+            playlistIndices.forEachIndexed { display, slot -> inverse[slot] = display }
+        }
+        return PlaybackQueue(
+            items = order.map { slot -> items[positions?.get(slot) ?: slot] },
+            currentIndex = order.indexOf(current),
+            playlistIndices = order.asList(),
+        )
+    }
 }

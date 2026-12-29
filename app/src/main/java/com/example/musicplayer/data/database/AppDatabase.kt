@@ -3,6 +3,8 @@ package com.example.musicplayer.data.database
 import androidx.room.AutoMigration
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.AutoMigrationSpec
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * Local library database.
@@ -39,10 +41,12 @@ import androidx.room.RoomDatabase
  * Version 7 adds an index on `albumId`. Album details filter that column, so
  * without the index every album open scanned the entire library. Only an index
  * is added; no stored data changes.
+ *
+ * Version 8 matches the title index to the library's explicit NOCASE order.
  */
 @Database(
     entities = [TrackEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
@@ -51,6 +55,7 @@ import androidx.room.RoomDatabase
         AutoMigration(from = 4, to = 5),
         AutoMigration(from = 5, to = 6),
         AutoMigration(from = 6, to = 7),
+        AutoMigration(from = 7, to = 8, spec = TitleIndexMigration::class),
     ],
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -59,5 +64,17 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         const val NAME = "music_player.db"
+    }
+}
+
+/**
+ * Room does not detect index collation changes. Rebuild only this index so
+ * existing rowids (the tie breaker for equal titles) survive the upgrade.
+ * Keep COLLATE NOCASE explicit in queries since older tables default to BINARY.
+ */
+class TitleIndexMigration : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        db.execSQL("DROP INDEX IF EXISTS index_tracks_title")
+        db.execSQL("CREATE INDEX index_tracks_title ON tracks(title COLLATE NOCASE)")
     }
 }
