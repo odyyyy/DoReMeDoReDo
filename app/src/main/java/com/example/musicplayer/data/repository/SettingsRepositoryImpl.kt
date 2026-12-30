@@ -25,9 +25,23 @@ class SettingsRepositoryImpl @Inject constructor(
 ) : SettingsRepository {
 
     private companion object {
+        val KEY_STARTUP_ANIMATION = booleanPreferencesKey("startup_animation_enabled")
         val KEY_VOLUME_NORMALIZATION = booleanPreferencesKey("volume_normalization_enabled")
         val KEY_LAST_TRACK_URI = stringPreferencesKey("last_playback_track_uri")
         val KEY_LAST_POSITION_MS = longPreferencesKey("last_playback_position_ms")
+    }
+
+    override val isStartupAnimationEnabled: Flow<Boolean> = dataStore.data
+        .map { it[KEY_STARTUP_ANIMATION] ?: true }
+        .catch { error ->
+            if (error !is java.io.IOException) throw error
+            emit(false)
+        }
+        .distinctUntilChanged()
+        .flowOn(ioDispatcher)
+
+    override suspend fun setStartupAnimationEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_STARTUP_ANIMATION] = enabled }
     }
 
     override val isVolumeNormalizationEnabled: Flow<Boolean> = dataStore.data

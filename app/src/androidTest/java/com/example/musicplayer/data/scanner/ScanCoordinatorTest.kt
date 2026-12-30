@@ -106,6 +106,8 @@ class ScanCoordinatorTest {
             }
         }
         val settings = object : SettingsRepository {
+            override val isStartupAnimationEnabled = flowOf(true)
+            override suspend fun setStartupAnimationEnabled(enabled: Boolean) = Unit
             override val isVolumeNormalizationEnabled = flowOf(true)
             override val lastPlaybackState = flowOf(null)
             override suspend fun setVolumeNormalizationEnabled(enabled: Boolean) = Unit

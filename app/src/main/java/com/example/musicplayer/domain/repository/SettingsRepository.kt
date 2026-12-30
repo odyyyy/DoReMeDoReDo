@@ -7,6 +7,9 @@ import kotlinx.coroutines.flow.Flow
  * Repository for managing application playback and general settings.
  */
 interface SettingsRepository {
+    val isStartupAnimationEnabled: Flow<Boolean>
+    suspend fun setStartupAnimationEnabled(enabled: Boolean)
+
     /** Whether playback applies volume adjustments from loudness tags. */
     val isVolumeNormalizationEnabled: Flow<Boolean>
 

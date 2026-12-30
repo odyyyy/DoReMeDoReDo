@@ -3,6 +3,6 @@
 
     <style name="Theme.DoReMeDoReDo.Starting" parent="Theme.DoReMeDoReDo">
         <item name="android:windowSplashScreenBackground">@color/solid_launcher_background</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_solid_launcher</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/startup_logo</item>
     </style>
 </resources>

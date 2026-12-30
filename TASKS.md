@@ -2868,3 +2868,18 @@ Remove the stutter and flash that occurred only when returning from the playback
 **Status:** DONE
 
 - Centered the disc horizontally and moved the bubble 30 viewport units left relative to the disc in both color and monochrome layers. Debug assembly passed.
+
+## Task 71 — Animate the startup logo
+
+**Status:** DONE
+
+- Start from the static disc and Play button. Animate the press, reveal Pause and pop in the original speech bubble over 1.5 seconds while the library loads. Tap to skip. Playback is unaffected.
+- Store the Startup animation switch in DataStore, enabled by default. Skip on activity restoration or when system animators are disabled.
+- Debug assembly and Android test Kotlin compilation passed. All 165 debug unit tests passed. Visual timing and the settings flow still need a runtime check.
+
+## Task 72 — Enlarge the startup logo and launcher icon
+
+**Status:** DONE
+
+- Enlarged the splash and animation by 16% and raised the speech bubble to clear Pause throughout the bounce. Kept the 1.5 second timing.
+- Enlarged both adaptive launcher layers by about 5% within the 33 dp safe radius. Geometry checked numerically. Debug assembly and all 165 unit tests passed.

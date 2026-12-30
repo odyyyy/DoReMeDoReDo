@@ -1,5 +1,6 @@
 package com.example.musicplayer.presentation.settings
 
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicplayer.presentation.folders.FolderSelectionContent
@@ -55,6 +57,7 @@ fun SettingsScreen(
     viewModel: LibraryViewModel,
     modifier: Modifier = Modifier,
 ) {
+    val startupAnimation by viewModel.isStartupAnimationEnabled.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val tracksState by viewModel.tracksUiState.collectAsStateWithLifecycle()
     val isVolumeNormalizationEnabled by viewModel.isVolumeNormalizationEnabled.collectAsStateWithLifecycle()
@@ -89,6 +92,27 @@ fun SettingsScreen(
         )
 
         Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .toggleable(
+                    value = startupAnimation,
+                    role = Role.Switch,
+                    onValueChange = viewModel::setStartupAnimationEnabled,
+                )
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Startup animation", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Turn off to open the app faster",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = startupAnimation, onCheckedChange = null)
+        }
 
         Box(modifier = Modifier.weight(1f)) {
             when (val state = uiState) {

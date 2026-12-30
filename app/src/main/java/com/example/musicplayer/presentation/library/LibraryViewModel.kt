@@ -82,6 +82,21 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    val isStartupAnimationEnabled: StateFlow<Boolean> = settingsRepository.isStartupAnimationEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    fun setStartupAnimationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                settingsRepository.setStartupAnimationEnabled(enabled)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                userMessages.showError("Couldn't save the startup setting")
+            }
+        }
+    }
+
     private val _uiState = MutableStateFlow<LibraryUiState>(LibraryUiState.Loading)
 
     /** Folder/scan lifecycle state of the Library screen. */

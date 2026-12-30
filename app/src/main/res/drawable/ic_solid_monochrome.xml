@@ -1,6 +1,6 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
- android:width="108dp" android:height="108dp" android:viewportWidth="1320" android:viewportHeight="1320">
-  <group android:translateX="297" android:translateY="315">
+ android:width="108dp" android:height="108dp" android:viewportWidth="1260" android:viewportHeight="1260">
+  <group android:translateX="267" android:translateY="295">
     <!-- Cut the controls and speech bubble out of the disc before applying launcher tint. -->
     <group>
       <clip-path android:pathData="M363 104 C513 104 635 226 635 376 C635 526 513 648 363 648 C213 648 90 526 90 376 C90 226 213 104 363 104 Z"/>

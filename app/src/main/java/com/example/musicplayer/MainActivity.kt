@@ -1,5 +1,6 @@
 package com.example.musicplayer
 
+import android.animation.ValueAnimator
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,6 +13,7 @@ import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.domain.repository.FolderRepository
 import com.example.musicplayer.navigation.AppNavigation
 import com.example.musicplayer.player.PlayerController
+import com.example.musicplayer.presentation.components.StartupLogo
 import com.example.musicplayer.ui.theme.DoReMeDoReDoTheme
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -35,6 +37,7 @@ class MainActivity : ComponentActivity() {
         setTheme(R.style.Theme_DoReMeDoReDo)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val showIntro = savedInstanceState == null && ValueAnimator.areAnimatorsEnabled()
         setContent {
             DoReMeDoReDoTheme {
                 // No Surface here: the app-level Scaffold in AppNavigation paints
@@ -43,6 +46,9 @@ class MainActivity : ComponentActivity() {
                 // every frame. The window background from `themes.xml` covers
                 // the very first frame before Scaffold is laid out.
                 AppNavigation(userMessages = userMessageBus)
+                if (showIntro) {
+                    StartupLogo(settingsRepository.isStartupAnimationEnabled)
+                }
             }
         }
 
