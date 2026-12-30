@@ -33,11 +33,6 @@ class VolumeNormalizer(
         if (currentSessionId == audioSessionId) return
         currentSessionId = audioSessionId
         release()
-        if (audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
-            loudnessEnhancer = runCatching { LoudnessEnhancer(audioSessionId) }
-                .onFailure { Log.w(TAG, "Could not create loudness effect", it) }
-                .getOrNull()
-        }
         applyNormalizerState()
     }
 
@@ -57,14 +52,22 @@ class VolumeNormalizer(
         val effectiveGainDb = if (isEnabled) gainDb else 0f
         player.volume = 10f.pow(effectiveGainDb.coerceAtMost(0f) / 20f)
 
-        val enhancer = loudnessEnhancer ?: return
         // Round boosts toward zero so the effect never exceeds the peak limit.
         val boostMb = (effectiveGainDb.coerceAtLeast(0f) * 100f).toInt()
+        if (currentSessionId == C.AUDIO_SESSION_ID_UNSET) return
+        if (boostMb == 0 && loudnessEnhancer == null) return
         runCatching {
+            val enhancer = loudnessEnhancer ?: LoudnessEnhancer(currentSessionId).also {
+                loudnessEnhancer = it
+            }
             if (boostMb > 0) enhancer.setTargetGain(boostMb)
             val status = enhancer.setEnabled(boostMb > 0)
-            if (status != LoudnessEnhancer.SUCCESS) Log.w(TAG, "Could not set loudness effect state: $status")
-        }.onFailure { Log.w(TAG, "Could not apply loudness effect", it) }
+            check(status == LoudnessEnhancer.SUCCESS) { "Loudness effect status: $status" }
+        }.onFailure {
+            // A failed update can leave the previous track's boost active.
+            Log.w(TAG, "Could not apply loudness effect", it)
+            release()
+        }
     }
 
     fun release() {

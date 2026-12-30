@@ -1,6 +1,5 @@
 package com.example.musicplayer.presentation.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Column
@@ -29,8 +28,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -78,19 +75,11 @@ fun MiniPlayer(
     val colors = MaterialTheme.colorScheme
     val dragOffset = remember { mutableFloatStateOf(0f) }
 
-    val panelBrush = remember(colors) {
-        Brush.horizontalGradient(
-            listOf(
-                lerp(colors.surfaceContainer, colors.primary, 0.11f),
-                colors.surfaceContainer,
-            ),
-        )
-    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(panelBrush),
+            .artworkGradient(uri = state.artworkUri ?: state.fullArtworkUri, compact = true),
     ) {
         MiniPlayerProgress(progress = progress)
 
@@ -208,7 +197,7 @@ private fun MiniPlayerProgress(
     modifier: Modifier = Modifier,
 ) {
     val current = progress() ?: return
-    if (!current.isSeekable) return
+    if (current.durationMs <= 0L) return
 
     LinearProgressIndicator(
         progress = { current.fraction },

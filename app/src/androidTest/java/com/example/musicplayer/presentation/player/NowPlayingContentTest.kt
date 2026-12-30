@@ -58,13 +58,14 @@ class NowPlayingContentTest {
         state: PlayerUiState?,
         progress: PlaybackProgress? = progressState(),
         nextTrack: PlayerUiState? = null,
+        readProgress: () -> PlaybackProgress? = { progress },
     ) {
         composeRule.setContent {
             var current by remember { mutableStateOf(state) }
             DoReMeDoReDoTheme {
                 NowPlayingContent(
                     state = current,
-                    progress = { progress },
+                    progress = readProgress,
                     onBackClicked = { backCount++ },
                     onOpenQueue = { queueCount++ },
                     onTogglePlayPause = { togglePlayPauseCount++ },
@@ -166,6 +167,21 @@ class NowPlayingContentTest {
         assertNotNull(target)
         // 0.5 of a 200 s track, allowing for float rounding.
         assertTrue("Seeked to $target", target!! in 99_000L..101_000L)
+    }
+
+    @Test
+    fun seekImmediatelyAcceptsACorrectedPositionFromThePlayer() {
+        var reported by mutableStateOf(progressState())
+        setContent(state(), readProgress = { reported })
+        composeRule.onNodeWithContentDescription("Playback position").performSemanticsAction(
+            SemanticsActions.SetProgress,
+        ) { it(0.5f) }
+        assertEquals(100_000L, seekedTo)
+
+        composeRule.runOnIdle { reported = progressState(positionMs = 97_925L) }
+        composeRule.onNodeWithText("1:37").assertIsDisplayed()
+        composeRule.runOnIdle { reported = progressState(positionMs = 98_010L) }
+        composeRule.onNodeWithText("1:38").assertIsDisplayed()
     }
 
     @Test

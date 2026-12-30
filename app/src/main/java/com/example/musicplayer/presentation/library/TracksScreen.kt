@@ -39,7 +39,7 @@ private const val TRACK_ROW_CONTENT_TYPE = "track"
  *
  * The screen is rebuilt every time the tab becomes visible again, so it is
  * deliberately kept cheap to compose: the search/sort state lives in the
- * ViewModel, row content (format badge, duration) and the subtitle are
+ * ViewModel, row content (format badge, duration) and the count label are
  * precomputed off the main thread, theme values are resolved once per list
  * instead of per row, and every fast-changing playback value is read by a leaf
  * composable rather than by the screen.
@@ -105,7 +105,7 @@ fun TracksScreen(
         onClearFolder = onClearFolder,
         onRescan = onRescan,
     ) {
-        val subtitle = remember(tracksState) { tracksSubtitle(tracksState) }
+        val countLabel = remember(tracksState) { tracksCountLabel(tracksState) }
 
         Column(
             modifier = modifier
@@ -116,7 +116,7 @@ fun TracksScreen(
 
             LibraryTopBar(
                 title = "Tracks",
-                subtitle = subtitle,
+                countLabel = countLabel,
                 queueSize = { queueSize.value },
                 onOpenQueue = onOpenQueue,
             )
@@ -300,8 +300,8 @@ private fun TrackList(
     }
 }
 
-private fun tracksSubtitle(state: TracksUiState): String = when {
-    state !is TracksUiState.Ready || state.totalTracks == 0 -> "Local files"
-    state.isFiltered -> "${state.tracks.size} of ${state.totalTracks} tracks"
-    else -> "${state.totalTracks} tracks"
+private fun tracksCountLabel(state: TracksUiState): String? = when {
+    state !is TracksUiState.Ready -> null
+    state.isFiltered -> "${state.tracks.size} of ${state.totalTracks}"
+    else -> state.totalTracks.toString()
 }

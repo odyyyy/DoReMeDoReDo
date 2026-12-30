@@ -54,6 +54,6 @@ fun MiniPlayerHost(
         onNext = onNext,
         modifier = modifier.onSizeChanged { currentOnHeightChanged(it.height) },
         // Deferred read: only the thin progress line recomposes per tick.
-        progress = { progress.value },
+        progress = { progress.value?.takeIf { it.matches(miniPlayerState) } },
     )
 }

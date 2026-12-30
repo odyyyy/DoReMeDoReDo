@@ -36,7 +36,8 @@ object ReplayGainParser {
         var trackPeak: Float? = null
         var albumPeak: Float? = null
         var r128GainDb: Float? = null
-        var iTunesGainDb: Float? = null
+        var r128AlbumGainDb: Float? = null
+        var soundCheck: ReplayGainInfo? = null
 
         for (i in 0 until metadata.length()) {
             val (key, value) = when (val entry = metadata.get(i)) {
@@ -53,15 +54,19 @@ object ReplayGainParser {
                 "REPLAYGAIN_TRACK_PEAK" -> parsePeak(value)?.let { trackPeak = it }
                 "REPLAYGAIN_ALBUM_PEAK" -> parsePeak(value)?.let { albumPeak = it }
                 "R128_TRACK_GAIN" -> parseR128Gain(value)?.let { r128GainDb = it }
-                "ITUNNORM" -> parseITunNorm(value)?.let { iTunesGainDb = it.gainDb }
+                "R128_ALBUM_GAIN" -> parseR128Gain(value)?.let { r128AlbumGainDb = it }
+                "ITUNNORM" -> parseITunNorm(value)?.let { soundCheck = it }
             }
         }
 
+        // R128 targets -23 LUFS. Match the ReplayGain 2.0 reference of -18 LUFS.
+        val r128OffsetDb = 5f
         return when {
             trackGainDb != null -> ReplayGainInfo(trackGainDb, trackPeak ?: albumPeak)
-            r128GainDb != null -> ReplayGainInfo(r128GainDb, trackPeak ?: albumPeak)
+            r128GainDb != null -> ReplayGainInfo(r128GainDb + r128OffsetDb, trackPeak ?: albumPeak)
             albumGainDb != null -> ReplayGainInfo(albumGainDb, albumPeak ?: trackPeak)
-            else -> ReplayGainInfo(iTunesGainDb, trackPeak ?: albumPeak)
+            r128AlbumGainDb != null -> ReplayGainInfo(r128AlbumGainDb + r128OffsetDb, albumPeak ?: trackPeak)
+            else -> ReplayGainInfo(soundCheck?.gainDb, soundCheck?.peak ?: trackPeak ?: albumPeak)
         }
     }
 
@@ -85,10 +90,16 @@ object ReplayGainParser {
     fun parseITunNorm(text: String): ReplayGainInfo? {
         val parts = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (parts.size < 10) return null
-        val volumeVal = parts[0].toLongOrNull(16) ?: parts[1].toLongOrNull(16) ?: return null
-        if (volumeVal <= 0) return null
-        val gainDb = (-10.0 * log10(volumeVal.toDouble() / 1000.0)).toFloat()
-        return ReplayGainInfo(gainDb = gainDb, peak = null)
+        fun channel(index: Int) = parts[index].toUIntOrNull(16)
+        val volume = maxOf(channel(0) ?: return null, channel(1) ?: return null)
+        if (volume == 0u) return null
+        val gainDb = (-10.0 * log10(volume.toDouble() / 1000.0)).toFloat()
+        val leftPeak = channel(6)
+        val rightPeak = channel(7)
+        val peak = if (leftPeak != null && rightPeak != null) {
+            maxOf(leftPeak, rightPeak).takeIf { it > 0u }?.toFloat()?.div(32768f)
+        } else null
+        return ReplayGainInfo(gainDb, peak)
     }
 
 }

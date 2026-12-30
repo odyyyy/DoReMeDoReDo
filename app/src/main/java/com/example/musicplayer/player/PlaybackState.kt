@@ -41,6 +41,7 @@ data class PlaybackState(
     val queue: PlaybackQueue = PlaybackQueue(),
     val occurrence: Long = 0L,
     val playbackError: String? = null,
+    val canSeek: Boolean = false,
 )
 
 /**

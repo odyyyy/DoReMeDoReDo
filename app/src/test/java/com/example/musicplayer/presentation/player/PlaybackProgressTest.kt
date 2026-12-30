@@ -44,6 +44,7 @@ class PlaybackProgressTest {
             positionMs = 50_000L,
             durationMs = 200_000L,
             isPlaying = true,
+            canSeek = true,
         ).toPlaybackProgress()
 
         requireNotNull(progress)
@@ -56,11 +57,27 @@ class PlaybackProgressTest {
     }
 
     @Test
+    fun `known duration without seek support still shows playback progress`() {
+        val state = PlaybackState(
+            currentTrack = track,
+            positionMs = 50_000L,
+            durationMs = 200_000L,
+            canSeek = false,
+        )
+        val progress = requireNotNull(state.toPlaybackProgress())
+        assertFalse(progress.isSeekable)
+        assertEquals(0.25f, progress.fraction, 0.0001f)
+        assertTrue(progress.matches(requireNotNull(state.toPlayerUiState())))
+        assertFalse(progress.matches(requireNotNull(state.copy(occurrence = 1L).toPlayerUiState())))
+    }
+
+    @Test
     fun `unknown duration is not seekable`() {
         val progress = PlaybackState(
             currentTrack = track,
             positionMs = 10_000L,
             durationMs = 0L,
+            canSeek = true,
         ).toPlaybackProgress()
 
         requireNotNull(progress)
@@ -83,6 +100,11 @@ class PlaybackProgressTest {
         assertEquals(0L, positionForFraction(-1f, 1_000L))
         assertEquals(1_000L, positionForFraction(2f, 1_000L))
         assertEquals(0L, positionForFraction(0.5f, 0L))
+    }
+
+    @Test
+    fun `seeking to the end preserves every millisecond of a long recording`() {
+        assertEquals(18_001_001L, positionForFraction(1f, 18_001_001L))
     }
 
     @Test

@@ -39,6 +39,26 @@ class ReplayGainParserTest {
     }
 
     @Test
+    fun soundCheckUsesBothChannelsAndLimitsBoostToTheLargerPeak() {
+        val metadata = Metadata(
+            InternalFrame("com.apple.iTunes", "iTunNORM",
+                "000000FA 000001F4 00000000 00000000 00000000 00000000 00004000 00007000 00000000 00000000"),
+        )
+        val info = ReplayGainParser.parse(metadata)
+        assertEquals(3.0103f, info.gainDb!!, 0.001f)
+        assertEquals(0.875f, info.peak!!, 0.001f)
+        assertEquals(1.1598f, normalizationGainDb(info), 0.001f)
+    }
+
+    @Test
+    fun r128UsesReplayGainReferenceAndPrefersTrackOverAlbum() {
+        val album = VorbisComment("R128_ALBUM_GAIN", "-2048")
+        val track = VorbisComment("R128_TRACK_GAIN", "-2816")
+        assertEquals(ReplayGainInfo(-3f), ReplayGainParser.parse(Metadata(album)))
+        assertEquals(ReplayGainInfo(-6f), ReplayGainParser.parse(Metadata(track, album)))
+    }
+
+    @Test
     fun parse_extractsTrackGainFromID3TextFrame() {
         val metadata = Metadata(
             TextInformationFrame("TXXX", "REPLAYGAIN_TRACK_GAIN", listOf("-5.20 dB")),

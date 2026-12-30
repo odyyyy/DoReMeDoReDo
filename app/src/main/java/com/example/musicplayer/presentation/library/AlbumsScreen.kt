@@ -60,7 +60,7 @@ fun AlbumsScreen(
         onClearFolder = onClearFolder,
         onRescan = onRescan,
     ) {
-        val subtitle = remember(albumsState) { albumsSubtitle(albumsState) }
+        val countLabel = remember(albumsState) { albumsCountLabel(albumsState) }
 
         Column(
             modifier = modifier
@@ -71,7 +71,7 @@ fun AlbumsScreen(
 
             LibraryTopBar(
                 title = "Albums",
-                subtitle = subtitle,
+                countLabel = countLabel,
                 queueSize = { queueSize.value },
                 onOpenQueue = onOpenQueue,
             )
@@ -166,12 +166,8 @@ private fun AlbumsBody(
     }
 }
 
-private fun albumsSubtitle(state: AlbumsUiState): String = when {
-    state is AlbumsUiState.Ready && state.totalAlbums > 0 -> if (state.isFiltered) {
-        "${state.albums.size} of ${state.totalAlbums} albums"
-    } else {
-        if (state.totalAlbums == 1) "1 album" else "${state.totalAlbums} albums"
-    }
-
-    else -> "Grouped from track metadata"
+private fun albumsCountLabel(state: AlbumsUiState): String? = when {
+    state !is AlbumsUiState.Ready -> null
+    state.isFiltered -> "${state.albums.size} of ${state.totalAlbums}"
+    else -> state.totalAlbums.toString()
 }

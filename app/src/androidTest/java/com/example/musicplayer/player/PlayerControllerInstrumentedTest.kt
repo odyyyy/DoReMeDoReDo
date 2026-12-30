@@ -129,6 +129,50 @@ class PlayerControllerInstrumentedTest {
     }
 
     @Test
+    fun seekTracksThePlayerClockWhilePlayingAndPaused() = runBlocking {
+        withTimeout(CONNECT_TIMEOUT_MS) { controller.state.first { it.isConnected } }
+        // The WAV is 30 s. Stale library metadata must not limit the seek range.
+        val track = wavTrack("seek", "Seek").copy(durationMs = 12_000L)
+        val observer = launch { controller.progressState.collect {} }
+        try {
+            controller.setQueue(listOf(track), startIndex = 0)
+            withTimeout(PLAYBACK_TIMEOUT_MS) {
+                controller.state.first { it.isPlaying && it.durationMs == 30_000L }
+            }
+            controller.seekTo(21_735L)
+            withTimeout(PLAYBACK_TIMEOUT_MS) {
+                controller.state.first { it.isPlaying && it.positionMs in 22_000L..23_000L }
+            }
+            controller.pause()
+            withTimeout(PLAYBACK_TIMEOUT_MS) {
+                controller.state.first { !it.isPlaying && !it.isBuffering }
+            }
+
+            for (target in listOf(3_975L, 17_289L, 0L, 8_825L)) {
+                controller.seekTo(target)
+                withTimeout(PLAYBACK_TIMEOUT_MS) {
+                    controller.state.first { !it.isBuffering && it.positionMs == target }
+                }
+                delay(550L)
+                assertFalse(controller.state.value.isPlaying)
+                assertEquals(target, controller.state.value.positionMs)
+            }
+
+            controller.play()
+            withTimeout(PLAYBACK_TIMEOUT_MS) {
+                controller.state.first { it.isPlaying && it.positionMs in 9_000L..10_000L }
+            }
+            controller.seekTo(29_150L)
+            val ended = withTimeout(PLAYBACK_TIMEOUT_MS) {
+                controller.state.first { it.hasEnded }
+            }
+            assertEquals(ended.durationMs, ended.positionMs)
+        } finally {
+            observer.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun playPauseSeek_andUnreadableUriIsReportedWithoutCrashing() = runBlocking {
         withTimeout(CONNECT_TIMEOUT_MS) {
             controller.state.first { it.isConnected }

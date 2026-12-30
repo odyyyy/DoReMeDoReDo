@@ -6,9 +6,8 @@ import kotlin.math.roundToLong
 /**
  * The seek-bar slice of playback state.
  *
- * Kept apart from [PlayerUiState] so only a screen that actually renders a seek
- * bar (Now Playing) recomposes twice a second; the Mini Player and the library
- * lists never collect it.
+ * Kept apart from [PlayerUiState] so only the progress indicators in Now
+ * Playing and the Mini Player recompose for position updates.
  *
  * @property trackUri URI of the item the position belongs to, so a stale
  *   position is never rendered against a new track.
@@ -22,9 +21,12 @@ data class PlaybackProgress(
     val durationMs: Long,
     val isPlaying: Boolean,
     val occurrence: Long = 0L,
+    val canSeek: Boolean = true,
 ) {
-    /** True when a seek bar makes sense, i.e. the duration is known. */
-    val isSeekable: Boolean get() = durationMs > 0L
+    val isSeekable: Boolean get() = canSeek && durationMs > 0L
+
+    internal fun matches(state: PlayerUiState): Boolean =
+        trackUri == state.trackUri && occurrence == state.occurrence
 
     /** Played fraction of the track in `0f..1f`, or `0f` when unknown. */
     val fraction: Float get() = seekPositionFraction(positionMs, durationMs)
@@ -42,6 +44,7 @@ fun PlaybackState.toPlaybackProgress(): PlaybackProgress? {
         positionMs = positionMs,
         durationMs = durationMs,
         isPlaying = isPlaying,
+        canSeek = canSeek,
     )
 }
 
@@ -60,5 +63,5 @@ internal fun seekPositionFraction(positionMs: Long, durationMs: Long): Float {
 /** Converts a seek-bar fraction back into a position in milliseconds. */
 internal fun positionForFraction(fraction: Float, durationMs: Long): Long {
     if (durationMs <= 0L) return 0L
-    return (fraction.coerceIn(0f, 1f) * durationMs).roundToLong().coerceIn(0L, durationMs)
+    return (fraction.coerceIn(0f, 1f).toDouble() * durationMs).roundToLong().coerceIn(0L, durationMs)
 }

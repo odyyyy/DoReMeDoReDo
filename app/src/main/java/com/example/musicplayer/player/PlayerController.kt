@@ -166,6 +166,10 @@ class PlayerController @Inject constructor(
             }
             // Source updates (duration, buffering) do not change playlist membership.
             publish(player, if (edited) QueueRefresh.Full else QueueRefresh.None)
+            if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) {
+                positionUpdates?.cancel()
+                updatePositionUpdates()
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -456,7 +460,11 @@ class PlayerController @Inject constructor(
     }
 
     fun seekTo(positionMs: Long) = withController { mediaController ->
-        mediaController.seekTo(positionMs.coerceAtLeast(0L))
+        if (mediaController.canSeekInTrack()) {
+            val duration = mediaController.duration
+            val target = positionMs.coerceAtLeast(0L)
+            mediaController.seekTo(if (duration > 0L) target.coerceAtMost(duration) else target)
+        }
     }
 
     fun seekToNext() = withController { mediaController ->
@@ -637,8 +645,9 @@ class PlayerController @Inject constructor(
         if (positionUpdates?.isActive == true) return
         positionUpdates = scope.launch {
             while (isActive) {
-                delay(POSITION_UPDATE_INTERVAL_MS)
                 val mediaController = controller ?: break
+                delay(positionUpdateDelayMs(mediaController.currentPosition))
+                if (controller !== mediaController) break
                 if (!mediaController.isPlaying) break
                 publish(mediaController)
             }
@@ -704,8 +713,12 @@ class PlayerController @Inject constructor(
             queue = cachedQueue,
             occurrence = occurrence,
             playbackError = lastError,
+            canSeek = player.canSeekInTrack(),
         )
     }
+
+    private fun Player.canSeekInTrack(): Boolean =
+        isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) && isCurrentMediaItemSeekable
 
     private fun refreshShuffleOrder(player: Player) {
         val mediaController = player as? MediaController ?: return
@@ -852,9 +865,6 @@ class PlayerController @Inject constructor(
     private companion object {
         const val TAG = "PlayerController"
 
-        /** Position is published twice a second, which is enough for a seek bar. */
-        const val POSITION_UPDATE_INTERVAL_MS = 500L
-
         /**
          * Keep album-sized selections immediate. Larger conversions can exceed
          * a frame on Main and already support cancellation on Default.
@@ -876,3 +886,8 @@ class PlayerController @Inject constructor(
     /** How much of the cached queue projection a [publish] has to recompute. */
     private enum class QueueRefresh { None, CurrentIndex, Full }
 }
+
+// Align ticks to the track clock after seeks and late callbacks. Avoid a tight
+// loop if Media3 briefly reports the same position just before a boundary.
+internal fun positionUpdateDelayMs(positionMs: Long): Long =
+    (500L - positionMs.coerceAtLeast(0L) % 500L).coerceAtLeast(20L)

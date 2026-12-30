@@ -2,7 +2,13 @@ package com.example.musicplayer.presentation.library
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -53,7 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.example.musicplayer.domain.model.TrackSort
 
 /** Constant shapes, allocated once instead of per composition of the toolbar. */
-private val SearchFieldShape = RoundedCornerShape(14.dp)
+private val SearchFieldShape = RoundedCornerShape(20.dp)
 private val QueueBadgeShape = RoundedCornerShape(50)
 
 /** Compact footprint of each action in the Tracks quick-action row. */
@@ -72,13 +78,13 @@ private val ExplicitSortOptions = listOf(
 )
 
 /**
- * Header shared by the Tracks and Albums tabs: the tab title, a quiet subtitle,
+ * Header shared by the Tracks and Albums tabs: the tab title, a result count,
  * and the queue shortcut with its current size.
  */
 @Composable
 fun LibraryTopBar(
     title: String,
-    subtitle: String,
+    countLabel: String?,
     queueSize: () -> Int,
     onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
@@ -89,22 +95,33 @@ fun LibraryTopBar(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        FlowRow(
+            modifier = Modifier.weight(1f).semantics(mergeDescendants = true) { heading() },
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.Bold,
                 color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.CenterVertically),
             )
-
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (countLabel != null) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = colors.primary.copy(alpha = 0.13f),
+                    contentColor = colors.primary,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                ) {
+                    Text(
+                        text = countLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.width(8.dp))
@@ -296,6 +313,7 @@ fun SearchAndSortBar(
 ) {
     val colors = MaterialTheme.colorScheme
     val currentQuery = query()
+    val focusManager = LocalFocusManager.current
 
     OutlinedTextField(
         value = currentQuery,
@@ -303,10 +321,21 @@ fun SearchAndSortBar(
         modifier = modifier.fillMaxWidth(),
         singleLine = true,
         shape = SearchFieldShape,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = colors.surfaceContainer,
+            focusedContainerColor = colors.surfaceContainerHigh,
+            unfocusedBorderColor = colors.surfaceContainer,
+            focusedBorderColor = colors.primary.copy(alpha = 0.65f),
+            focusedLeadingIconColor = colors.primary,
+        ),
         textStyle = MaterialTheme.typography.bodyMedium,
         placeholder = {
             Text(
-                text = "Search title, artist, album",
+                text = "Search by title, artist or album",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyMedium,
             )
         },
@@ -314,7 +343,6 @@ fun SearchAndSortBar(
             Icon(
                 imageVector = Icons.Rounded.Search,
                 contentDescription = null,
-                tint = colors.onSurfaceVariant,
             )
         },
         trailingIcon = {

@@ -2959,3 +2959,88 @@ Remove the stutter and flash that occurred only when returning from the playback
 **Status:** DONE
 
 - Lowered the brightness at both ends while keeping the warm tint near the artwork.
+
+## Task 85 — Refresh library headers and show app version
+
+**Status:** DONE
+
+- Added inline result counts for Tracks and Albums and a filled search field with focus feedback.
+- Settings shows the version and build number from BuildConfig.
+- Debug assembly and debug unit tests passed.
+
+## Task 86 — Align playback time updates and preserve seek precision
+
+**Status:** DONE
+
+- Align progress polling to half-second track boundaries and reschedule after position discontinuities.
+- Preserve the exact end position when seeking through long recordings.
+- Debug assembly and Android test Kotlin compilation passed. All 170 debug unit tests passed.
+
+## Task 87 — Correct track volume normalization
+
+**Status:** DONE
+
+- Align R128 track and album gain with ReplayGain 2.0 and use both Sound Check channels for gain and peak limits.
+- Create the boost effect on demand and release it on update failures.
+- Added parser regression tests. Debug unit tests and debug assembly passed. Audio output was not measured.
+
+## Task 88 — Use averaged cover colors for Now Playing
+
+**Status:** DONE
+
+- Fade between gradients sampled from the upper and lower halves of a small cover off the main thread.
+- Keep the main cover and fade the background into the theme behind playback controls.
+- Debug assembly and debug unit tests passed. Visual appearance has not been verified.
+
+## Task 89 — Keep elapsed time in sync after seeking
+
+**Status:** DONE
+
+- Preview the selected fraction while dragging, then immediately display the position reported by Media3. Ignore progress from an earlier track or occurrence.
+- Check seek support and bound seeks to the player duration. Keep the mini-player progress line for known durations even when seeking is unavailable.
+- Reproduced the stale elapsed label before the fix. Verified forward and backward seeks, pause, resume, stale metadata and end of playback with a silent WAV.
+- Debug and Android test APKs built. All 171 debug unit tests and 29 targeted instrumentation tests passed on the API 37 emulator.
+
+## Task 90 — Strengthen the Now Playing gradient
+
+**Status:** DONE
+
+- Boost saturation and bring out dark cover tones while limiting peak brightness.
+- Increase color intensity around the artwork and fade toward the controls.
+- Debug assembly and debug unit tests passed. Visual appearance has not been verified.
+
+## Task 91 — Match the mini-player gradient to the cover
+
+**Status:** DONE
+
+- Share cover color sampling and animated transitions with Now Playing.
+- Fade horizontally toward the controls and use theme colors when artwork is unavailable.
+- Debug assembly and debug unit tests passed. Visual appearance has not been verified.
+
+## Task 92 — Spread the mini-player gradient across its full width
+
+**Status:** DONE
+
+- Interpolate directly between cover tones and retain color under the controls.
+- Debug assembly and debug unit tests passed. Visual appearance has not been verified.
+
+## Task 93 — Soften the mini-player gradient
+
+**Status:** DONE
+
+- Reduce both cover color weights by about 35% while keeping the full-width transition.
+- Debug assembly and debug unit tests passed. Visual appearance has not been verified.
+
+## Task 94 — Restore the full-width mini-player gradient from Task 92
+
+**Status:** DONE
+
+- Restore the previous cover color weights of 65% and 48% in the mini-player only.
+- Debug assembly and debug unit tests passed. Visual appearance has not been verified.
+
+## Task 95 — Move version information into the Settings header
+
+**Status:** DONE
+
+- Show the app version and build number as a subdued subtitle beneath Settings and remove the footer.
+- Debug assembly and debug unit tests passed. Visual appearance has not been verified.
