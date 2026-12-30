@@ -3044,3 +3044,11 @@ Remove the stutter and flash that occurred only when returning from the playback
 
 - Show the app version and build number as a subdued subtitle beneath Settings and remove the footer.
 - Debug assembly and debug unit tests passed. Visual appearance has not been verified.
+
+## Task 96 — Album views and two-finger resizing
+
+**Status:** DONE
+
+- Add large, standard, compact, covers-only and list views beside album search.
+- Spread to fit more columns and pinch inward to enlarge cards, one step per gesture.
+- Debug assembly and unit tests passed, including grid sizing and mode transitions. Visual and touch behavior remain unverified.

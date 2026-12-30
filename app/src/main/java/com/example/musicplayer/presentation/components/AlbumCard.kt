@@ -1,6 +1,12 @@
 package com.example.musicplayer.presentation.components
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -83,6 +89,9 @@ fun AlbumCard(
     style: AlbumCardStyle,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    coversOnly: Boolean = false,
+    list: Boolean = false,
 ) {
     val artworkInitial = remember(album.title) { artworkInitialOf(album.title) }
 
@@ -94,47 +103,71 @@ fun AlbumCard(
         ),
         shape = AlbumCardShape,
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            ArtworkImage(
-                artworkUri = album.artworkUri,
-                title = album.title,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f),
-                cornerRadius = AlbumArtworkCornerRadius,
-                textStyle = style.artworkTextStyle,
-                tileStyle = style.artworkTileStyle,
-                artworkInitial = artworkInitial,
+        when {
+            list -> Row(
+                modifier = Modifier.padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AlbumArtwork(album, style, artworkInitial, Modifier.size(64.dp))
+                AlbumLabels(album, style, compact = false)
+            }
+            coversOnly -> AlbumArtwork(
+                album, style, artworkInitial,
+                Modifier.fillMaxWidth().aspectRatio(1f).semantics {
+                    contentDescription = "${album.title}, ${album.artist}"
+                },
             )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(
-                text = album.title,
-                style = style.titleStyle,
-                fontWeight = FontWeight.SemiBold,
-                color = style.titleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            Spacer(modifier = Modifier.height(2.dp))
-
-            Text(
-                text = album.artist,
-                style = style.artistStyle,
-                color = style.artistColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            Spacer(modifier = Modifier.height(2.dp))
-
-            Text(
-                text = if (album.trackCount == 1) "1 track" else "${album.trackCount} tracks",
-                style = style.trackCountStyle,
-                color = style.trackCountColor,
-            )
+            else -> Column(modifier = Modifier.padding(if (compact) 6.dp else 10.dp)) {
+                AlbumArtwork(album, style, artworkInitial, Modifier.fillMaxWidth().aspectRatio(1f))
+                Spacer(modifier = Modifier.height(if (compact) 6.dp else 10.dp))
+                AlbumLabels(album, style, compact)
+            }
         }
+    }
+}
+
+@Composable
+private fun AlbumArtwork(album: Album, style: AlbumCardStyle, artworkInitial: String, modifier: Modifier) {
+    ArtworkImage(
+        artworkUri = album.artworkUri,
+        title = album.title,
+        modifier = modifier,
+        cornerRadius = AlbumArtworkCornerRadius,
+        textStyle = style.artworkTextStyle,
+        tileStyle = style.artworkTileStyle,
+        artworkInitial = artworkInitial,
+    )
+}
+
+@Composable
+private fun AlbumLabels(album: Album, style: AlbumCardStyle, compact: Boolean) {
+    Column {
+        Text(
+            text = album.title,
+            style = if (compact) style.artistStyle else style.titleStyle,
+            fontWeight = FontWeight.SemiBold,
+            color = style.titleColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        Spacer(modifier = Modifier.height(2.dp))
+
+        Text(
+            text = album.artist,
+            style = style.artistStyle,
+            color = style.artistColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        Spacer(modifier = Modifier.height(2.dp))
+
+        if (!compact) Text(
+            text = if (album.trackCount == 1) "1 track" else "${album.trackCount} tracks",
+            style = style.trackCountStyle,
+            color = style.trackCountColor,
+        )
     }
 }

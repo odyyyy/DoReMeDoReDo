@@ -2,12 +2,16 @@ package com.example.musicplayer.presentation.library
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.runtime.Composable
@@ -32,6 +36,7 @@ fun AlbumsScreen(
     onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var layout by rememberSaveable { mutableStateOf(AlbumLayout.Grid) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val albumsState by viewModel.albumsUiState.collectAsStateWithLifecycle()
     // Deferred to the search bar: typing must not re-compose the album grid.
@@ -79,15 +84,24 @@ fun AlbumsScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             // Albums are filtered by the same search field as the track list.
-            SearchAndSortBar(
-                query = deferredQuery,
-                onQueryChange = onQueryChange,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SearchAndSortBar(
+                    query = deferredQuery,
+                    onQueryChange = onQueryChange,
+                    modifier = Modifier.weight(1f),
+                )
+                AlbumLayoutMenu(layout) { layout = it }
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
             AlbumsBody(
                 albumsState = albumsState,
+                layout = layout,
+                onLayoutChange = { layout = it },
                 onAlbumSelected = onOpenAlbum,
                 onRescan = onRescan,
                 modifier = Modifier.weight(1f),
@@ -99,6 +113,8 @@ fun AlbumsScreen(
 @Composable
 private fun AlbumsBody(
     albumsState: AlbumsUiState,
+    layout: AlbumLayout,
+    onLayoutChange: (AlbumLayout) -> Unit,
     onAlbumSelected: (Album) -> Unit,
     onRescan: () -> Unit,
     modifier: Modifier = Modifier,
@@ -139,10 +155,10 @@ private fun AlbumsBody(
                 val cardStyle = rememberAlbumCardStyle()
 
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 148.dp),
-                    modifier = modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    columns = layout.columns,
+                    modifier = modifier.fillMaxWidth().albumPinch(layout, onLayoutChange),
+                    horizontalArrangement = Arrangement.spacedBy(layout.spacing),
+                    verticalArrangement = Arrangement.spacedBy(layout.spacing),
                 ) {
                     items(
                         items = albumsState.albums,
@@ -157,6 +173,9 @@ private fun AlbumsBody(
                         AlbumCard(
                             album = album,
                             style = cardStyle,
+                            compact = layout == AlbumLayout.Compact,
+                            coversOnly = layout == AlbumLayout.Covers,
+                            list = layout == AlbumLayout.List,
                             onClick = onClick,
                         )
                     }
