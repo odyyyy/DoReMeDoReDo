@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.FlowRow
@@ -13,10 +14,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -26,8 +32,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.musicplayer.presentation.components.LoadingStatus
 import com.example.musicplayer.presentation.components.LocalArtworkRevision
 import com.example.musicplayer.presentation.folders.FolderSelectionContent
 
@@ -54,10 +60,7 @@ fun LibraryGate(
     // actually open it. Before, every tab composed this gate and registered its
     // own launcher even while the library was ready and healthy.
     when (state) {
-        LibraryUiState.Loading -> LoadingStatus(
-            message = "Preparing your library…",
-            modifier = Modifier.fillMaxSize().padding(top = 48.dp),
-        )
+        LibraryUiState.Loading -> LibraryScanStatus()
 
         LibraryUiState.NoFolderSelected -> FolderSelectionContent(
             onSelectFolderClicked = rememberFolderPicker(onFolderSelected),
@@ -79,15 +82,58 @@ fun LibraryGate(
                     onRetryClicked = onRescan,
                     onChangeFolderClicked = rememberFolderPicker(onFolderSelected),
                 )
+            } else if (state.isScanning) {
+                LibraryScanStatus(folderName = state.folder.displayName)
             } else {
-                // Artwork references are content addressed, so a rescan can
-                // restore a missing image under the same URI. The revision token
-                // changes when a scan starts or finishes, when stored artwork
-                // may have been rewritten.
-                val artworkRevision = remember(state.isScanning) { Any() }
+                // A rescan can restore missing artwork under the same URI.
+                val artworkRevision = remember(state.scanSummary) { Any() }
                 CompositionLocalProvider(LocalArtworkRevision provides artworkRevision) {
                     content(state)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LibraryScanStatus(folderName: String? = null, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier.fillMaxSize().padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Card(
+            modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = colors.primary)
+                Text(
+                    text = if (folderName == null) "Preparing your library…" else "Scanning music folder…",
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = folderName ?: "Checking folder access",
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    color = colors.primary,
+                    trackColor = colors.surfaceContainerHighest,
+                )
             }
         }
     }

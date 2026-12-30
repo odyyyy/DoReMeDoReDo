@@ -183,6 +183,7 @@ class LibraryViewModel @Inject constructor(
      * library re-render.
      */
     private var artworkRepairChecked = false
+    private val folderSelection = MutableStateFlow<FolderSelection?>(null)
 
     init {
         observeLibrary()
@@ -202,10 +203,25 @@ class LibraryViewModel @Inject constructor(
                 selectedFolderAvailability(),
                 scanMusicFolderUseCase.scanState,
                 scanStatusRepository.lastCompletedScan,
-            ) { availability, scanState, completedScan ->
-                LibrarySnapshot(availability, scanState, completedScan)
-            }.collectLatest { (availability, scanState, completedScan) ->
-                val availableUri = (availability as? FolderAvailability.Available)?.folder?.uri
+                folderSelection,
+            ) { availability, scanState, completedScan, selection ->
+                LibrarySnapshot(availability, scanState, completedScan, selection)
+            }.collectLatest { (availability, scanState, completedScan, selection) ->
+                // Wait for the saved selection to reach the folder observer.
+                // A previous result for the same URI must not swallow a new picker request.
+                if (selection != folderSelection.value || selection?.saved == false) return@collectLatest
+                val availableFolder = (availability as? FolderAvailability.Available)?.folder
+                val availableUri = availableFolder?.uri
+                if (selection != null && availableUri != selection.uri) {
+                    val unavailableUri = when (availability) {
+                        is FolderAvailability.Revoked -> availability.folder.uri
+                        is FolderAvailability.Unavailable -> availability.folder.uri
+                        else -> null
+                    }
+                    if (unavailableUri != selection.uri) return@collectLatest
+                    folderSelection.value = null
+                }
+
                 if (availableUri != scanFolderUri) scanJob?.cancel()
                 if (availableUri != publishedRoot && publishedRoot != null) publishRoot(null)
                 // Completed is emitted only after the durable marker write. Its flow
@@ -215,6 +231,16 @@ class LibraryViewModel @Inject constructor(
                     publishRoot(availableUri)
                     viewModelScope.launch { folderRepository.releaseUnused() }
                 }
+                if (availableFolder != null && selection?.uri == availableFolder.uri) {
+                    _uiState.value = LibraryUiState.Ready(availableFolder, ScanState.Scanning(availableFolder.uri))
+                    startScan(availableFolder)
+                    folderSelection.value = null
+                    if (!availableFolder.isAccessPersisted) {
+                        userMessages.showError("Temporary access only. Select the folder again after restart.")
+                    }
+                    return@collectLatest
+                }
+
                 when (availability) {
                     // Revoked folders keep their indexed records: only the
                     // recovery UI changes, nothing is deleted from Room.
@@ -538,19 +564,22 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun onFolderSelected(uri: Uri) {
+        if (folderSelection.value != null) return
+        val selection = FolderSelection(uri.toString())
+        folderSelection.value = selection
+        _uiState.value = LibraryUiState.Loading
         viewModelScope.launch {
-            _uiState.value = LibraryUiState.Loading
             try {
-                val readable = setSelectedFolderUseCase(uri)
-                when {
-                    !readable -> userMessages.showError("Couldn't access the selected folder")
-                    !withContext(Dispatchers.IO) { folderRepository.hasValidPermission(uri.toString()) } ->
-                        userMessages.showError("Temporary access only. Select the folder again after restart.")
-                    else -> userMessages.showSuccess("Music folder updated")
+                if (setSelectedFolderUseCase(uri)) {
+                    folderSelection.value = selection.copy(saved = true)
+                } else {
+                    folderSelection.value = null
+                    userMessages.showError("Couldn't access the selected folder")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (folderSelection.value == selection) folderSelection.value = null
                 userMessages.showError("Couldn't save the music folder")
                 folderRepository.refreshSelectedFolderAccess()
             }
@@ -577,10 +606,13 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
-    /** One immutable combination of the three inputs that drive the screen. */
+    private data class FolderSelection(val uri: String, val saved: Boolean = false)
+
+    /** One immutable combination of the inputs that drive the screen. */
     private data class LibrarySnapshot(
         val availability: FolderAvailability,
         val scanState: ScanState,
         val completedScan: CompletedScan?,
+        val selection: FolderSelection?,
     )
 }

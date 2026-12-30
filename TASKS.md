@@ -2812,3 +2812,33 @@ Remove the stutter and flash that occurred only when returning from the playback
 - Tap the cover to preview the entire image over the dimmed album screen. Dismiss it by swiping up, tapping outside the image, pressing the close button, or using system Back. Tapping the image keeps the preview open.
 - Use the larger cached cover from the track that supplied the album thumbnail. Fall back to the thumbnail if the larger image is unavailable.
 - Debug build succeeded and all 163 unit tests passed, including the cover selection regression test. The preview was not exercised on an emulator.
+
+## Task 64 — Smooth track swipes in Now Playing
+
+**Status:** DONE
+
+- Artwork follows the drag. After the player confirms a different queue occurrence, the outgoing and incoming covers slide together in the swipe direction.
+- Short or canceled swipes return the cover to center. If playback stays on the same occurrence, the cover also returns to center.
+- Debug assembly, all 163 unit tests, and the focused NowPlayingContentTest Android suite passed.
+
+## Task 65 — Continue library scans when a CUE sheet cannot be used
+
+**Status:** DONE
+
+- Treat malformed, unreadable, or conflicting CUE metadata as a warning when audio discovery can complete. Show the warning in Settings.
+- Keep existing split rows while their source audio is present. For new sources with unusable CUE metadata, index the whole file. Rebuild split rows when the sheet becomes usable and remove them when the source is deleted.
+- Debug assembly, all 163 unit tests, and the focused ScanCoordinatorTest Android suite passed. The regression test covers preservation, fallback import, deletion, and repair.
+
+## Task 66 — Scan immediately after folder selection
+
+**Status:** DONE
+
+- Confirming a readable folder in the picker requests one scan, including when the same folder was previously indexed or its last scan failed.
+- Albums, Tracks and Settings show the same centered scan status with the folder name and a horizontal progress indicator. Retry remains available after a failure.
+- Debug assembly, all 163 unit tests, and the ScanCoordinatorTest and ShortWindowTest Android suites passed. Regression coverage verifies automatic retry after reselecting a folder and checks that progress stays below the folder name in a short window.
+
+## Task 67 — Remove the reorder hint from the queue
+
+**Status:** DONE
+
+- Remove the long-press hint and its spacing from the queue. Keep the notice that explains why reordering is unavailable during shuffle.

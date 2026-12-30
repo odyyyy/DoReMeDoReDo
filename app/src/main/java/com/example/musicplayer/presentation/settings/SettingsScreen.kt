@@ -22,7 +22,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -36,8 +35,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.musicplayer.presentation.components.LoadingStatus
 import com.example.musicplayer.presentation.folders.FolderSelectionContent
+import com.example.musicplayer.presentation.library.LibraryScanStatus
 import com.example.musicplayer.presentation.library.LibraryUiState
 import com.example.musicplayer.presentation.library.LibraryViewModel
 import com.example.musicplayer.presentation.library.TracksUiState
@@ -93,10 +92,7 @@ fun SettingsScreen(
 
         Box(modifier = Modifier.weight(1f)) {
             when (val state = uiState) {
-                is LibraryUiState.Loading -> LoadingStatus(
-                    message = "Preparing your library…",
-                    modifier = Modifier.padding(top = 32.dp),
-                )
+                is LibraryUiState.Loading -> LibraryScanStatus()
 
                 is LibraryUiState.NoFolderSelected -> FolderSelectionContent(
                     onSelectFolderClicked = selectFolder,
@@ -109,7 +105,9 @@ fun SettingsScreen(
                     onClearFolderClicked = onClearFolder,
                 )
 
-                is LibraryUiState.Ready -> Column(
+                is LibraryUiState.Ready -> if (state.isScanning) {
+                    LibraryScanStatus(folderName = state.folder.displayName)
+                } else Column(
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                 ) {
                     FolderCard(
@@ -203,29 +201,17 @@ private fun FolderCard(
             color = colors.onSurfaceVariant,
         )
 
-        if (state.isScanning) {
-            Spacer(modifier = Modifier.height(12.dp))
-
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth(),
-                color = colors.primary,
-                trackColor = colors.surfaceContainerHigh,
-            )
-        }
-
         Spacer(modifier = Modifier.height(16.dp))
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
                 onClick = onRescanClicked,
-                enabled = !state.isScanning,
             ) {
                 Text("Rescan")
             }
 
             OutlinedButton(
                 onClick = onChangeFolderClicked,
-                enabled = !state.isScanning,
             ) {
                 Text("Change folder")
             }
@@ -253,6 +239,13 @@ private fun LibraryCard(
         result?.let { scan ->
             StatLine(label = "Audio files found", value = scan.audioFileCount.toString())
             StatLine(label = "Files scanned", value = scan.totalFilesScanned.toString())
+            scan.warnings.forEach { warning ->
+                Text(
+                    text = warning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
         }
 
         persistence?.let { change ->
@@ -347,7 +340,6 @@ private fun StatLine(
 private fun folderStatusLine(state: LibraryUiState.Ready): String {
     val failure = state.failure
     return when {
-        state.isScanning -> "Scanning folder…"
         failure != null -> "Last scan failed: ${failure.message}"
         state.scanSummary != null -> "Folder indexed and up to date"
         else -> "Folder ready"

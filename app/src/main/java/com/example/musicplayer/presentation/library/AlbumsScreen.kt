@@ -59,12 +59,8 @@ fun AlbumsScreen(
         onFolderSelected = onFolderSelected,
         onClearFolder = onClearFolder,
         onRescan = onRescan,
-    ) { ready ->
-        // Building the subtitle allocates; keep it keyed on the two inputs that
-        // can change it instead of re-running it for every recomposition.
-        val subtitle = remember(albumsState, ready.isScanning) {
-            albumsSubtitle(albumsState, ready.isScanning)
-        }
+    ) {
+        val subtitle = remember(albumsState) { albumsSubtitle(albumsState) }
 
         Column(
             modifier = modifier
@@ -92,7 +88,6 @@ fun AlbumsScreen(
 
             AlbumsBody(
                 albumsState = albumsState,
-                isScanning = ready.isScanning,
                 onAlbumSelected = onOpenAlbum,
                 onRescan = onRescan,
                 modifier = Modifier.weight(1f),
@@ -104,7 +99,6 @@ fun AlbumsScreen(
 @Composable
 private fun AlbumsBody(
     albumsState: AlbumsUiState,
-    isScanning: Boolean,
     onAlbumSelected: (Album) -> Unit,
     onRescan: () -> Unit,
     modifier: Modifier = Modifier,
@@ -125,11 +119,6 @@ private fun AlbumsBody(
         )
 
         is AlbumsUiState.Ready -> when {
-            albumsState.totalAlbums == 0 && isScanning -> LoadingStatus(
-                message = "Scanning music folder…",
-                modifier = modifier,
-            )
-
             albumsState.totalAlbums == 0 -> MessageStatus(
                 title = "No Albums Yet",
                 message = "Albums appear here once tracks are indexed from the selected folder.",
@@ -177,8 +166,7 @@ private fun AlbumsBody(
     }
 }
 
-private fun albumsSubtitle(state: AlbumsUiState, isScanning: Boolean): String = when {
-    isScanning -> "Scanning folder…"
+private fun albumsSubtitle(state: AlbumsUiState): String = when {
     state is AlbumsUiState.Ready && state.totalAlbums > 0 -> if (state.isFiltered) {
         "${state.albums.size} of ${state.totalAlbums} albums"
     } else {

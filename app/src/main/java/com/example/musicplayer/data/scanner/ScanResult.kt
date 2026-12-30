@@ -15,6 +15,7 @@ sealed interface ScanResult {
      * @property totalFilesScanned Total number of items (files + directories) encountered.
      * @property durationMs Elapsed scan duration in milliseconds.
      * @property warnings Non-fatal metadata issues encountered during complete discovery.
+     * @property unresolvedCueSources Audio files found without reliable CUE hints in a folder with a CUE error.
      */
     data class Success(
         val folderUri: Uri,
@@ -22,6 +23,7 @@ sealed interface ScanResult {
         val totalFilesScanned: Int,
         val durationMs: Long,
         val warnings: List<String> = emptyList(),
+        val unresolvedCueSources: Set<String> = emptySet(),
     ) : ScanResult
 
     /**

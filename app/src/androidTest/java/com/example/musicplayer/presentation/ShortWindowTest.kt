@@ -6,6 +6,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -15,6 +19,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.example.musicplayer.player.PlaybackRepeatMode
+import com.example.musicplayer.presentation.library.LibraryScanStatus
 import com.example.musicplayer.presentation.library.ScanFailedContent
 import com.example.musicplayer.presentation.player.NowPlayingContent
 import com.example.musicplayer.presentation.player.PlayerUiState
@@ -30,6 +35,20 @@ class ShortWindowTest {
                 Box(Modifier.height(320.dp)) { content() }
             }
         }
+    }
+
+    @Test
+    fun scanProgressStaysBelowTheFolderNameInAShortWindow() {
+        val folderName = "Long music folder name ".repeat(5)
+        shortWindow { LibraryScanStatus(folderName = folderName) }
+
+        rule.onNodeWithText("Scanning music folder…").assertIsDisplayed()
+        val folder = rule.onNodeWithText(folderName).assertIsDisplayed()
+        val progress = rule.onNode(SemanticsMatcher.expectValue(
+            SemanticsProperties.ProgressBarRangeInfo,
+            ProgressBarRangeInfo.Indeterminate,
+        )).assertIsDisplayed()
+        check(folder.getUnclippedBoundsInRoot().bottom < progress.getUnclippedBoundsInRoot().top)
     }
 
     @Test

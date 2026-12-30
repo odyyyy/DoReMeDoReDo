@@ -104,12 +104,8 @@ fun TracksScreen(
         onFolderSelected = onFolderSelected,
         onClearFolder = onClearFolder,
         onRescan = onRescan,
-    ) { ready ->
-        // Building the subtitle allocates; keep it keyed on the two inputs that
-        // can change it instead of re-running it for every recomposition.
-        val subtitle = remember(tracksState, ready.isScanning) {
-            tracksSubtitle(tracksState, ready.isScanning)
-        }
+    ) {
+        val subtitle = remember(tracksState) { tracksSubtitle(tracksState) }
 
         Column(
             modifier = modifier
@@ -151,7 +147,6 @@ fun TracksScreen(
 
             TracksBody(
                 tracksState = tracksState,
-                isScanning = ready.isScanning,
                 playbackHighlight = playbackHighlight,
                 listState = listState,
                 onTrackSelected = onTrackSelected,
@@ -191,7 +186,6 @@ private fun PlaybackErrorHost(
 @Composable
 private fun TracksBody(
     tracksState: TracksUiState,
-    isScanning: Boolean,
     playbackHighlight: State<PlaybackHighlight?>,
     listState: LazyListState,
     onTrackSelected: (Int) -> Unit,
@@ -218,12 +212,6 @@ private fun TracksBody(
         )
 
         is TracksUiState.Ready -> when {
-            // Nothing indexed yet: show progress while the first scan runs.
-            tracksState.totalTracks == 0 && isScanning -> LoadingStatus(
-                message = "Scanning music folder…",
-                modifier = modifier,
-            )
-
             tracksState.totalTracks == 0 -> MessageStatus(
                 title = "No Tracks Yet",
                 message = "No supported audio files were found in this folder.\n" +
@@ -313,8 +301,7 @@ private fun TrackList(
 }
 
 /** Subtitle line under the tab title: library size, active filter, sort order. */
-private fun tracksSubtitle(state: TracksUiState, isScanning: Boolean): String = when {
-    isScanning -> "Scanning folder…"
+private fun tracksSubtitle(state: TracksUiState): String = when {
     state is TracksUiState.Ready && state.totalTracks > 0 -> buildString {
         append(
             if (state.isFiltered) {

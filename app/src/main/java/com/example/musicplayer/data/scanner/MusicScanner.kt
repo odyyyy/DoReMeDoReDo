@@ -150,11 +150,13 @@ class MusicScanner @Inject constructor(
         folderUri: Uri,
         rootDocumentUri: Uri,
         checkpoint: () -> Unit = {},
+        loadCueText: (Uri, () -> Unit) -> String = ::readCueText,
         query: (Uri, Array<String>?) -> Cursor?,
     ): ScanResult {
         val startTime = System.currentTimeMillis()
         val discoveredFiles = mutableListOf<DiscoveredAudioFile>()
-        val warnings = emptyList<String>()
+        val unresolvedCueSources = mutableSetOf<String>()
+        var hasCueWarnings = false
         var totalFilesScanned = 0
 
         fun traverse(dirUri: Uri, currentDepth: Int) {
@@ -187,7 +189,8 @@ class MusicScanner @Inject constructor(
 
             // A cue sheet next to the audio files can define the album order
             // even when the files themselves carry no track number.
-            val cueHints = readCueHints(entries, checkpoint)
+            val (cueHints, hasCueErrors) = readCueHints(entries, checkpoint, loadCueText)
+            if (hasCueErrors) hasCueWarnings = true
 
             for (entry in entries) {
                 checkpoint()
@@ -195,6 +198,7 @@ class MusicScanner @Inject constructor(
                     traverse(entry.uri, currentDepth + 1)
                 } else if (isAudioCandidateByNameAndMime(entry.name, entry.mimeType)) {
                     val cueFile = cueHints[CueSheetParser.normalizeFileName(entry.name)]
+                    if (cueFile == null && hasCueErrors) unresolvedCueSources += entry.uri.toString()
                     val fingerprint = if (cover == null && cueFile == null) null
                         else "${coverKey.orEmpty()}|${cueFile?.fingerprint.orEmpty()}"
                     // A cue FILE block with several tracks describes a
@@ -266,7 +270,6 @@ class MusicScanner @Inject constructor(
                 error = e,
                 message = when (e) {
                     is DepthLimitException -> "Exceeded maximum directory depth. Select a smaller folder."
-                    is InvalidCueException -> "Could not read a complete CUE sheet. Check its tracks and timestamps."
                     else -> "Could not read the entire folder. Check access and retry."
                 }
             )
@@ -278,7 +281,8 @@ class MusicScanner @Inject constructor(
             audioFiles = discoveredFiles,
             totalFilesScanned = totalFilesScanned,
             durationMs = durationMs,
-            warnings = warnings,
+            warnings = if (hasCueWarnings) listOf("Some CUE sheets could not be used. Check their tracks and timestamps.") else emptyList(),
+            unresolvedCueSources = unresolvedCueSources,
         )
     }
 
@@ -375,10 +379,12 @@ class MusicScanner @Inject constructor(
      */
     private fun readCueHints(
         files: List<ScannedDocument>,
-
         checkpoint: () -> Unit,
-    ): Map<String, CueFileInfo> {
+        loadCueText: (Uri, () -> Unit) -> String,
+    ): CueHints {
         val hints = mutableMapOf<String, CueFileInfo>()
+        val conflicts = mutableSetOf<String>()
+        var hasErrors = false
 
         for (file in files) {
             checkpoint()
@@ -387,18 +393,20 @@ class MusicScanner @Inject constructor(
                 continue
             }
 
-            // An unreadable sheet may define existing track IDs. Treat that
-            // as incomplete discovery so those tracks survive a retry.
             try {
-                val text = readCueText(file.uri, checkpoint)
+                val text = loadCueText(file.uri, checkpoint)
                 val sheet = CueSheetParser.parse(text, strict = true)
                 val fingerprint = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).toHexString()
 
                 for (cueFile in sheet.files) {
                     if (cueFile.tracks.isEmpty()) continue
                     val key = CueSheetParser.normalizeFileName(cueFile.fileName)
-                    require(key.isNotEmpty() && key !in hints)
-                    hints[key] = CueFileInfo(
+                    if (key.isEmpty()) {
+                        hasErrors = true
+                        continue
+                    }
+                    if (key in conflicts) continue
+                    val hint = CueFileInfo(
                         fingerprint = fingerprint,
                         fileName = cueFile.fileName,
                         discNumber = sheet.discNumber,
@@ -412,15 +420,23 @@ class MusicScanner @Inject constructor(
                             )
                         },
                     )
+                    val previous = hints.putIfAbsent(key, hint)
+                    if (previous != null && previous.copy(fingerprint = fingerprint, fileName = hint.fileName) != hint) {
+                        // Two sheets disagree about the same source. Keep a
+                        // previously indexed split or fall back to the full file.
+                        conflicts += key
+                        hints.remove(key)
+                        hasErrors = true
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                throw InvalidCueException(e)
+            } catch (_: Exception) {
+                hasErrors = true
             }
         }
 
-        return hints
+        return CueHints(hints, hasErrors)
     }
 
     /** Reads a cue sheet within the existing scan size limit. */
@@ -496,13 +512,14 @@ class MusicScanner @Inject constructor(
     }
 
     private class DepthLimitException : IOException()
-    private class InvalidCueException(cause: Throwable) : IOException(cause)
+    private data class CueHints(val files: Map<String, CueFileInfo>, val hasErrors: Boolean)
 
     /**
      * Pure function to determine audio candidacy from file name and MIME type.
      */
     fun isAudioCandidateByNameAndMime(name: String, mimeType: String?): Boolean {
         val extension = name.substringAfterLast('.', "").lowercase()
+        if (extension == CUE_EXTENSION) return false
         val isAudioMime = mimeType?.startsWith("audio/", ignoreCase = true) == true
         val isSupportedExt = extension in SUPPORTED_EXTENSIONS
 

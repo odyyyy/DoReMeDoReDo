@@ -210,7 +210,17 @@ class ScanCoordinator @Inject constructor(
      */
     private suspend fun reconcile(scan: ScanResult.Success): ScanPersistence {
         val existingByUri = trackRepository.getAll().associateBy { it.uri }
-        val discovered = scan.audioFiles
+        // A bad sidecar does not make its source disappear. Keep the known
+        // split tracks and suppress the duplicate whole-file fallback.
+        val preservedCueUris = if (scan.unresolvedCueSources.isEmpty()) emptyList() else {
+            existingByUri.keys.filter { uri ->
+                "#cue/" in uri && uri.substringBefore("#cue/") in scan.unresolvedCueSources
+            }
+        }
+        val preservedCueSources = preservedCueUris.mapTo(HashSet()) { it.substringBefore("#cue/") }
+        val discovered = if (preservedCueSources.isEmpty()) scan.audioFiles else {
+            scan.audioFiles.filterNot { it.uri.toString() in preservedCueSources }
+        }
 
         // Artwork files can disappear independently of the library: the artwork
         // directory lives in `noBackupFilesDir` (excluded from auto backup) while
@@ -225,7 +235,7 @@ class ScanCoordinator @Inject constructor(
 
         var added = 0
         var updated = 0
-        var unchanged = 0
+        var unchanged = preservedCueUris.size
 
         // Files whose stamp changed (or that were never indexed) are the only
         // ones worth the cost of another metadata read, plus rows indexed before
@@ -329,6 +339,7 @@ class ScanCoordinator @Inject constructor(
 
         // A crash between stores leaves no valid marker, forcing a fresh scan.
         val discoveredUris = discovered.mapTo(HashSet(discovered.size)) { it.uri.toString() }
+        discoveredUris.addAll(preservedCueUris)
         val removedUris = existingByUri.keys - discoveredUris
         currentCoroutineContext().ensureActive()
         val references = if (rowsToWrite.isEmpty() && removedUris.isEmpty()) {

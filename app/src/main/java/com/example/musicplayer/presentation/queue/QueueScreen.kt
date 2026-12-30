@@ -195,17 +195,14 @@ fun QueueScreen(
                 )
             }
         } else {
-            Text(
-                text = if (shuffleModeEnabled) {
-                    "Shuffle is on; turn it off to reorder"
-                } else {
-                    "Long-press a track to reorder"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
+            if (shuffleModeEnabled) {
+                Text(
+                    text = "Shuffle is on; turn it off to reorder",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             QueueList(
                 queue = queue,

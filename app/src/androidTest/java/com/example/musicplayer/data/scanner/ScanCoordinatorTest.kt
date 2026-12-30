@@ -5,9 +5,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.data.database.AppDatabase
 import com.example.musicplayer.data.artwork.ArtworkStore
 import com.example.musicplayer.data.database.TrackDao
@@ -16,10 +18,21 @@ import com.example.musicplayer.data.repository.TrackRepository
 import com.example.musicplayer.data.repository.TrackRepositoryImpl
 import com.example.musicplayer.domain.model.CompletedScan
 import com.example.musicplayer.domain.model.DiscoveredAudioFile
+import com.example.musicplayer.domain.model.LastPlaybackState
+import com.example.musicplayer.domain.model.SelectedFolder
 import com.example.musicplayer.domain.model.TrackArtwork
 import com.example.musicplayer.domain.model.TrackMetadata
-import com.example.musicplayer.domain.usecase.GetTracksUseCase
+import com.example.musicplayer.domain.repository.FolderRepository
 import com.example.musicplayer.domain.repository.ScanStatusRepository
+import com.example.musicplayer.domain.repository.SettingsRepository
+import com.example.musicplayer.domain.usecase.GetAlbumsUseCase
+import com.example.musicplayer.domain.usecase.GetSelectedFolderUseCase
+import com.example.musicplayer.domain.usecase.GetTracksUseCase
+import com.example.musicplayer.domain.usecase.ScanMusicFolderUseCase
+import com.example.musicplayer.domain.usecase.SetSelectedFolderUseCase
+import com.example.musicplayer.player.PlayerController
+import com.example.musicplayer.presentation.library.LibraryUiState
+import com.example.musicplayer.presentation.library.LibraryViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +40,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -68,6 +84,63 @@ class ScanCoordinatorTest {
     @After
     fun tearDown() {
         database.close()
+    }
+
+    @Test
+    fun confirmingTheSameFolderRetriesItsFailedScanAutomatically() = runBlocking {
+        val status = FakeScanStatusRepository()
+        val discovery = FakeDiscovery(ScanResult.Failure(FOLDER, IllegalStateException(), "Offline"))
+        val scanner = coordinator(discovery, scanStatus = status)
+        scanner.scanFolder(FOLDER)
+
+        val folder = SelectedFolder(FOLDER.toString(), "Music", canRead = true, isAccessPersisted = true)
+        val folders = object : FolderRepository {
+            override val selectedFolder = MutableStateFlow<SelectedFolder?>(folder)
+            override fun setQueueUsage(check: (String) -> Boolean) = Unit
+            override suspend fun releaseUnused() = Unit
+            override fun hasValidPermission(uriString: String) = true
+            override suspend fun clearSelectedFolder() { selectedFolder.value = null }
+            override suspend fun setSelectedFolder(uri: Uri, displayName: String): Boolean {
+                selectedFolder.value = folder
+                return true
+            }
+        }
+        val settings = object : SettingsRepository {
+            override val isVolumeNormalizationEnabled = flowOf(true)
+            override val lastPlaybackState = flowOf(null)
+            override suspend fun setVolumeNormalizationEnabled(enabled: Boolean) = Unit
+            override suspend fun setLastPlaybackState(state: LastPlaybackState?) = Unit
+        }
+        val store = ViewModelStore()
+        val viewModel = withContext(Dispatchers.Main) {
+            val messages = UserMessageBus()
+            val tracks = GetTracksUseCase(repository)
+            LibraryViewModel(
+                getSelectedFolderUseCase = GetSelectedFolderUseCase(folders),
+                setSelectedFolderUseCase = SetSelectedFolderUseCase(context, folders, Dispatchers.IO),
+                scanMusicFolderUseCase = ScanMusicFolderUseCase(scanner),
+                scanStatusRepository = status,
+                folderRepository = folders,
+                getTracksUseCase = tracks,
+                getAlbumsUseCase = GetAlbumsUseCase(tracks),
+                playerController = PlayerController(context, messages),
+                settingsRepository = settings,
+                userMessages = messages,
+            ).also { store.put("library", it) }
+        }
+
+        try {
+            withTimeout(5_000) {
+                viewModel.uiState.first { (it as? LibraryUiState.Ready)?.failure != null }
+                discovery.result = success(file("a.mp3"))
+                withContext(Dispatchers.Main) { viewModel.onFolderSelected(FOLDER) }
+                viewModel.uiState.first { (it as? LibraryUiState.Ready)?.scanState is ScanState.Completed }
+            }
+            assertEquals(2, discovery.calls)
+            assertEquals(1, dao.count())
+        } finally {
+            withContext(Dispatchers.Main) { store.clear() }
+        }
     }
 
     @Test
@@ -734,6 +807,64 @@ class ScanCoordinatorTest {
         assertTrue(store.stored.isEmpty())
         assertEquals(2, status.markCount)
         assertEquals(0, metadata.reads)
+    }
+
+    @Test
+    fun malformedCue_preservesKnownSplitsAndStillIndexesOtherAudio() = runBlocking {
+        var cue = """
+            FILE "album.flac" WAVE
+            TRACK 01 AUDIO
+            INDEX 01 00:00:00
+            TRACK 02 AUDIO
+            INDEX 01 00:10:00
+        """.trimIndent()
+        var includeAlbum = true
+        var includeNewAudio = false
+        val scanner = MusicScanner(context)
+        val discovery = object : AudioFileDiscovery {
+            override suspend fun scanFolder(folderUri: Uri): ScanResult =
+                scanner.scanVerifiedTree(
+                    folderUri,
+                    Uri.parse(ROOT),
+                    loadCueText = { _, _ -> cue },
+                ) { _, _ ->
+                    val entries = buildList {
+                        add("album.cue" to "audio/x-cue")
+                        if (includeAlbum) add("album.flac" to "audio/flac")
+                        if (includeNewAudio) add("new.flac" to "audio/flac")
+                    }
+                    listing(*entries.toTypedArray())
+                }
+        }
+        val coordinator = coordinator(discovery)
+        coordinator.scanFolder(FOLDER)
+        val originalSplits = dao.getAll().associateBy { it.uri }
+        assertEquals(2, originalSplits.size)
+        assertTrue(originalSplits.keys.all { "#cue/" in it })
+
+        cue = cue.replace("00:10:00", "missing")
+        includeNewAudio = true
+        val outcome = coordinator.scanFolder(FOLDER) as ScanOutcome.Executed
+        val completed = outcome.state as ScanState.Completed
+        assertTrue(completed.summary.warnings.isNotEmpty())
+        assertEquals(ScanPersistence(1, 0, 2, 0), completed.persistence)
+        assertEquals(originalSplits, dao.getAll().filter { "#cue/" in it.uri }.associateBy { it.uri })
+        assertEquals(1, dao.getAll().count { it.uri.endsWith("new.flac") })
+        assertEquals(3, dao.count())
+
+        includeAlbum = false
+        coordinator.scanFolder(FOLDER)
+        assertTrue(dao.getAll().single().uri.endsWith("new.flac"))
+
+        includeAlbum = true
+        coordinator.scanFolder(FOLDER)
+        assertTrue(dao.getAll().any { it.uri.endsWith("album.flac") })
+        assertEquals(2, dao.count())
+
+        cue = cue.replace("missing", "00:10:00")
+        coordinator.scanFolder(FOLDER)
+        assertEquals(originalSplits.keys, dao.getAll().filter { "#cue/" in it.uri }.map { it.uri }.toSet())
+        assertEquals(3, dao.count())
     }
 
     @Test
