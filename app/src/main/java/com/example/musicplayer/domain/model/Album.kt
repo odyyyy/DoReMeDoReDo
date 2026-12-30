@@ -8,6 +8,7 @@ package com.example.musicplayer.domain.model
  * @property artist Primary artist associated with the album.
  * @property trackCount Number of tracks in the album.
  * @property artworkUri Optional artwork reference from one of the album's tracks.
+ * @property fullArtworkUri Optional larger version of the selected album cover.
  */
 data class Album(
     val id: String,
@@ -15,6 +16,7 @@ data class Album(
     val artist: String,
     val trackCount: Int,
     val artworkUri: String?,
+    val fullArtworkUri: String? = null,
 )
 
 /**

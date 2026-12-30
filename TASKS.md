@@ -2804,3 +2804,11 @@ Remove the stutter and flash that occurred only when returning from the playback
 - Passed 131 instrumented tests on API 26 and 133 on API 37. Two cases use a scoped MediaStore fixture available from API 29. Four Room migrations and ten additional runs of the folder access suite passed on each API.
 - Installed the minified APK on both API levels and ran ten cold starts and ten Home returns per API with an empty library. API 37 release imported the 1,000- and 5,000-track synthetic fixtures. Unchanged scans reported zero added, updated or removed tracks. Ran twenty cold starts and twenty Home returns with the 5,000-track database, split between fresh playback state and a saved paused item. The release checklist records timings and memory samples.
 - Pending work includes first usable row and UI traces on 5,000–10,000 indexed tracks, matched queue transition and import measurements, paused energy measurements and an upgrade install over an older minified APK.
+
+## Task 63 — Open the full album cover from Album Details
+
+**Status:** DONE
+
+- Tap the cover to preview the entire image over the dimmed album screen. Dismiss it by swiping up, tapping outside the image, pressing the close button, or using system Back. Tapping the image keeps the preview open.
+- Use the larger cached cover from the track that supplied the album thumbnail. Fall back to the thumbnail if the larger image is unavailable.
+- Debug build succeeded and all 163 unit tests passed, including the cover selection regression test. The preview was not exercised on an emulator.

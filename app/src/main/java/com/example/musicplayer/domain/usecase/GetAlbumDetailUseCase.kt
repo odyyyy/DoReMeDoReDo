@@ -49,13 +49,16 @@ private const val FALLBACK_KEY_SEPARATOR = '|'
 
 internal fun List<Track>.toAlbumDetail(albumId: String): AlbumDetail? {
     val first = firstOrNull() ?: return null
+    val coverTrack = firstOrNull { !it.artworkUri.isNullOrBlank() }
+        ?: firstOrNull { !it.fullArtworkUri.isNullOrBlank() }
     return AlbumDetail(
         album = Album(
             id = albumId,
             title = first.album,
             artist = first.artist,
             trackCount = size,
-            artworkUri = firstNotNullOfOrNull { it.artworkUri },
+            artworkUri = coverTrack?.artworkUri?.takeIf { it.isNotBlank() },
+            fullArtworkUri = coverTrack?.fullArtworkUri?.takeIf { it.isNotBlank() },
         ),
         tracks = sortedWith(albumTrackComparator),
     )

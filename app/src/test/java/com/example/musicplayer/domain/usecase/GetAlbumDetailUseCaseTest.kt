@@ -118,6 +118,22 @@ class GetAlbumDetailUseCaseTest {
     }
 
     @Test
+    fun `album cover uses the thumbnail and full artwork from the same track`() = runTest {
+        val entities = listOf(
+            trackEntity("uri://1", "First", albumId = "album")
+                .copy(fullArtworkUri = "file:///other-full.jpg"),
+            trackEntity("uri://2", "Second", albumId = "album")
+                .copy(artworkUri = "file:///cover.jpg", fullArtworkUri = "file:///cover-full.jpg"),
+        )
+        val useCase = GetAlbumDetailUseCase(GetTracksUseCase(FakeTrackRepository(entities)))
+
+        val album = requireNotNull(useCase("album").first()).album
+
+        assertEquals("file:///cover.jpg", album.artworkUri)
+        assertEquals("file:///cover-full.jpg", album.fullArtworkUri)
+    }
+
+    @Test
     fun `GetAlbumDetailUseCase returns null for unknown albumId`() = runTest {
         val entities = listOf(
             trackEntity("uri://1", "Track 1", albumId = "id-album-1"),

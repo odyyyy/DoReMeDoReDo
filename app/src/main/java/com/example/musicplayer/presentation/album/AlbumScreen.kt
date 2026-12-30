@@ -1,7 +1,11 @@
 package com.example.musicplayer.presentation.album
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,7 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -25,20 +31,33 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicplayer.domain.model.Album
 import com.example.musicplayer.presentation.components.ArtworkImage
+import com.example.musicplayer.presentation.components.LocalArtworkRevision
 import com.example.musicplayer.presentation.components.MessageStatus
 import com.example.musicplayer.presentation.components.PlaybackErrorBanner
 import com.example.musicplayer.presentation.components.TrackRow
 import com.example.musicplayer.presentation.components.formatDuration
 import com.example.musicplayer.presentation.components.rememberTrackRowStyle
+import coil3.compose.AsyncImage
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -205,15 +224,29 @@ private fun AlbumHeader(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val hasArtwork = album.artworkUri != null || album.fullArtworkUri != null
+    var showArtwork by rememberSaveable(album.id) { mutableStateOf(false) }
+    val artworkModifier = Modifier.size(104.dp)
+    val coverModifier = if (hasArtwork) {
+        artworkModifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClickLabel = "View album cover") { showArtwork = true }
+    } else {
+        artworkModifier
+    }
+
+    if (showArtwork && hasArtwork) {
+        AlbumArtworkDialog(album = album, onDismiss = { showArtwork = false })
+    }
 
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ArtworkImage(
-            artworkUri = album.artworkUri,
+            artworkUri = album.artworkUri ?: album.fullArtworkUri,
             title = album.title,
-            modifier = Modifier.size(104.dp),
+            modifier = coverModifier,
             cornerRadius = 12.dp,
             textStyle = MaterialTheme.typography.headlineMedium,
         )
@@ -265,6 +298,94 @@ private fun AlbumHeader(
                 Spacer(modifier = Modifier.width(6.dp))
 
                 Text("Play Album")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumArtworkDialog(album: Album, onDismiss: () -> Unit) {
+    val fullArtwork = album.fullArtworkUri
+    val thumbnail = album.artworkUri
+    val artworkRevision = LocalArtworkRevision.current
+    var artworkUri by remember(fullArtwork, thumbnail, artworkRevision) {
+        mutableStateOf(fullArtwork ?: thumbnail)
+    }
+
+    val dismiss by rememberUpdatedState(onDismiss)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    var dragDistance = 0f
+                    val dismissDistance = 72.dp.toPx()
+                    detectVerticalDragGestures(
+                        onDragStart = { dragDistance = 0f },
+                        onVerticalDrag = { _, amount -> dragDistance += amount },
+                        onDragEnd = { if (dragDistance <= -dismissDistance) dismiss() },
+                    )
+                }
+                .pointerInput(Unit) { detectTapGestures { dismiss() } },
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 56.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                val currentArtwork = artworkUri
+                if (currentArtwork == null) {
+                    Text("Album cover unavailable", color = Color.White)
+                } else {
+                    var aspectRatio by remember(currentArtwork, artworkRevision) {
+                        mutableStateOf<Float?>(null)
+                    }
+                    AsyncImage(
+                        model = currentArtwork,
+                        contentDescription = "Cover for ${album.title}",
+                        contentScale = ContentScale.Fit,
+                        onSuccess = { state ->
+                            val image = state.result.image
+                            if (image.width > 0 && image.height > 0) {
+                                aspectRatio = image.width.toFloat() / image.height
+                            }
+                        },
+                        onError = {
+                            if (artworkUri == currentArtwork) {
+                                artworkUri = thumbnail?.takeUnless { it == currentArtwork }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    // Fit can leave empty space inside the image layout. Consume
+                    // taps only within the rectangle occupied by the artwork.
+                    aspectRatio?.let { ratio ->
+                        val width = minOf(maxWidth, maxHeight * ratio)
+                        Box(
+                            modifier = Modifier
+                                .size(width, width / ratio)
+                                .pointerInput(Unit) { detectTapGestures {} },
+                        )
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 16.dp, top = 8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close album cover",
+                    tint = Color.White,
+                )
             }
         }
     }
