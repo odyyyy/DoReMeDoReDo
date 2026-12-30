@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.IdentityHashMap
+import java.util.WeakHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -214,12 +214,15 @@ class ScanCoordinator @Inject constructor(
         // split tracks and suppress the duplicate whole-file fallback.
         val preservedCueUris = if (scan.unresolvedCueSources.isEmpty()) emptyList() else {
             existingByUri.keys.filter { uri ->
-                "#cue/" in uri && uri.substringBefore("#cue/") in scan.unresolvedCueSources
+                uri.substringBefore('#') in scan.unresolvedCueSources &&
+                    Uri.parse(uri).fragment?.startsWith("cue/") == true
             }
         }
-        val preservedCueSources = preservedCueUris.mapTo(HashSet()) { it.substringBefore("#cue/") }
-        val discovered = if (preservedCueSources.isEmpty()) scan.audioFiles else {
-            scan.audioFiles.filterNot { it.uri.toString() in preservedCueSources }
+        val preservedCueSources = preservedCueUris.mapTo(HashSet()) { it.substringBefore('#') }
+        val discoveredUris = HashSet<String>(scan.audioFiles.size)
+        val discovered = scan.audioFiles.filter { file ->
+            val uri = file.uri.toString()
+            uri !in preservedCueSources && discoveredUris.add(uri)
         }
 
         // Artwork files can disappear independently of the library: the artwork
@@ -250,6 +253,7 @@ class ScanCoordinator @Inject constructor(
         val changed = discovered.filter { file ->
             val existing = existingByUri[file.uri.toString()]
             existing == null ||
+                existing.folderUri != file.parentFolderUri.toString() ||
                 file.artworkReadFailed ||
                 !existing.artworkScanned ||
                 !existing.fullArtworkScanned ||
@@ -281,17 +285,16 @@ class ScanCoordinator @Inject constructor(
 
         val now = System.currentTimeMillis()
         val rowsToWrite = ArrayList<TrackEntity>(needsExtraction.size)
-        metadataExtraction.extractInBatches(needsExtraction) { results ->
-            // Tracks that share a cover receive the same cached variant instance
-            // from MetadataExtractor. Remember its stored URI so the content hash
-            // and the file-system check are not repeated for every track.
-            val storedArtworkUris = IdentityHashMap<ByteArray, String?>()
-            suspend fun storeArtwork(bytes: ByteArray?): String? {
-                if (bytes == null) return null
-                if (storedArtworkUris.containsKey(bytes)) return storedArtworkUris[bytes]
-                return artworkStore.store(bytes).also { uri -> storedArtworkUris[bytes] = uri }
-            }
+        // ByteArray uses identity equality. Reuse successful writes across batches
+        // without keeping evicted images alive or caching failed writes.
+        val storedArtworkUris = WeakHashMap<ByteArray, String>()
+        suspend fun storeArtwork(bytes: ByteArray?): String? {
+            if (bytes == null) return null
+            storedArtworkUris[bytes]?.let { return it }
+            return artworkStore.store(bytes)?.also { storedArtworkUris[bytes] = it }
+        }
 
+        metadataExtraction.extractInBatches(needsExtraction) { results ->
             for (result in results) {
                 currentCoroutineContext().ensureActive()
                 val file = result.file
@@ -338,7 +341,6 @@ class ScanCoordinator @Inject constructor(
         unchanged += unchangedStamps
 
         // A crash between stores leaves no valid marker, forcing a fresh scan.
-        val discoveredUris = discovered.mapTo(HashSet(discovered.size)) { it.uri.toString() }
         discoveredUris.addAll(preservedCueUris)
         val removedUris = existingByUri.keys - discoveredUris
         currentCoroutineContext().ensureActive()
@@ -369,7 +371,8 @@ class ScanCoordinator @Inject constructor(
      * itself is unchanged.
      */
     private fun TrackEntity.hasMissingArtwork(availableArtworkUris: Set<String>): Boolean =
-        listOfNotNull(artworkUri, fullArtworkUri).any { uri -> uri !in availableArtworkUris }
+        (artworkUri != null && artworkUri !in availableArtworkUris) ||
+            (fullArtworkUri != null && fullArtworkUri !in availableArtworkUris)
 
     /**
      * Row for a newly discovered file whose metadata could not be read, using
@@ -388,7 +391,8 @@ class ScanCoordinator @Inject constructor(
         durationMs = nextOffset?.minus(file.cueStartOffsetMs) ?: 0L,
         trackNumber = file.cueTrackNumber,
         discNumber = file.cueDiscNumber,
-        albumId = null,
+        albumId = MetadataExtractor.buildAlbumId(file.cueAlbum, file.cueArtist),
+        albumArtist = file.cueArtist,
         artworkUri = null,
         fullArtworkUri = null,
         artworkScanned = true,

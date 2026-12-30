@@ -197,7 +197,9 @@ class MusicScanner @Inject constructor(
                 if (entry.isDirectory) {
                     traverse(entry.uri, currentDepth + 1)
                 } else if (isAudioCandidateByNameAndMime(entry.name, entry.mimeType)) {
-                    val cueFile = cueHints[CueSheetParser.normalizeFileName(entry.name)]
+                    val cueFile = if (cueHints.isEmpty()) null else {
+                        cueHints[CueSheetParser.normalizeFileName(entry.name)]
+                    }
                     if (cueFile == null && hasCueErrors) unresolvedCueSources += entry.uri.toString()
                     val fingerprint = if (cover == null && cueFile == null) null
                         else "${coverKey.orEmpty()}|${cueFile?.fingerprint.orEmpty()}"

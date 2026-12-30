@@ -162,6 +162,24 @@ class AppDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migrate9To10_preservesRowsAndRequestsTaggedAlbumRefresh() {
+        helper.createDatabase(TEST_DB, 9).use { db ->
+            db.execSQL(
+                """INSERT INTO tracks (uri, title, artist, album, albumId, durationMs, folderUri,
+                   fileSize, lastModified, dateAdded, orderScanned)
+                   VALUES ('song', 'title', 'artist', 'album', 'id', 3000, 'folder', 10, 20, 30, 1)""",
+            )
+        }
+        val db = helper.runMigrationsAndValidate(TEST_DB, 10, true)
+        db.query("SELECT artist, albumArtist, orderScanned FROM tracks WHERE uri = 'song'").use {
+            assertTrue(it.moveToFirst())
+            assertEquals("artist", it.getString(0))
+            assertTrue(it.isNull(1))
+            assertEquals(0, it.getInt(2))
+        }
+    }
+
     private companion object {
         const val TEST_DB = "migration-test.db"
     }

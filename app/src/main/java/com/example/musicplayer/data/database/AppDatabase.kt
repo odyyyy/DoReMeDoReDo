@@ -46,7 +46,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  */
 @Database(
     entities = [TrackEntity::class],
-    version = 9,
+    version = 10,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
@@ -57,6 +57,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AutoMigration(from = 6, to = 7),
         AutoMigration(from = 7, to = 8, spec = TitleIndexMigration::class),
         AutoMigration(from = 8, to = 9),
+        AutoMigration(from = 9, to = 10, spec = AlbumArtistMigration::class),
     ],
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -77,5 +78,12 @@ class TitleIndexMigration : AutoMigrationSpec {
     override fun onPostMigrate(db: SupportSQLiteDatabase) {
         db.execSQL("DROP INDEX IF EXISTS index_tracks_title")
         db.execSQL("CREATE INDEX index_tracks_title ON tracks(title COLLATE NOCASE)")
+    }
+}
+
+// Refresh legacy grouping keys and split track numbers once on the next scan.
+class AlbumArtistMigration : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        db.execSQL("UPDATE tracks SET orderScanned = 0 WHERE albumId IS NOT NULL OR uri LIKE '%#cue%'")
     }
 }

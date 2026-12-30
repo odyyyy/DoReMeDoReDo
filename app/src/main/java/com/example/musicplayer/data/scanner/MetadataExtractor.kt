@@ -58,7 +58,11 @@ class MetadataExtractor @Inject constructor(
         val cache = ArtworkVariantCache()
         val dispatcher = ioDispatcher.limitedParallelism(minOf(SCAN_EXTRACTION_PARALLELISM, files.size))
         // Only the active batch (and a source spanning its boundary) retains artwork.
-        val reads = files.groupBy { baseUriOf(it) }.values.asSequence().flatMap { group ->
+        val reads = if (files.none { it.uri.fragment != null }) {
+            files.asSequence().map { file ->
+                { readSource(file, cache, createRetriever).resolve(file) }
+            }
+        } else files.groupBy { baseUriOf(it) }.values.asSequence().flatMap { group ->
             val source = lazy { readSource(group.first(), cache, createRetriever) }
             val nextOffsets = if (group.size == 1) emptyMap() else {
                 val sorted = group.sortedBy { it.cueStartOffsetMs }
@@ -77,7 +81,7 @@ class MetadataExtractor @Inject constructor(
     }
 
     private fun baseUriOf(file: DiscoveredAudioFile): Uri =
-        file.uri.buildUpon().fragment(null).build()
+        if (file.uri.fragment == null) file.uri else file.uri.buildUpon().fragment(null).build()
 
     private fun readSource(
         file: DiscoveredAudioFile,
@@ -101,6 +105,7 @@ class MetadataExtractor @Inject constructor(
     private data class SourceMetadata(
         val title: String?,
         val artist: String?,
+        val albumArtist: String?,
         val album: String?,
         val duration: Long,
         val track: String?,
@@ -115,7 +120,7 @@ class MetadataExtractor @Inject constructor(
     ): SourceMetadata {
         val rawTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
         val rawArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-            ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+        val albumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
         val rawAlbum = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
         val rawDuration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
         val rawTrackNumber =
@@ -129,7 +134,8 @@ class MetadataExtractor @Inject constructor(
             artworkCache = artworkCache,
         )
         return SourceMetadata(
-            rawTitle, rawArtist, rawAlbum, parseDurationMs(rawDuration), rawTrackNumber, rawDiscNumber, artwork,
+            rawTitle, rawArtist, albumArtist, rawAlbum, parseDurationMs(rawDuration),
+            rawTrackNumber, rawDiscNumber, artwork,
         )
     }
 
@@ -156,7 +162,8 @@ class MetadataExtractor @Inject constructor(
             rawArtist = file.cueArtist?.takeIf { it.isNotBlank() } ?: source.artist,
             rawAlbum = file.cueAlbum?.takeIf { it.isNotBlank() } ?: source.album,
             rawDuration = duration.toString(),
-            rawTrackNumber = source.track,
+            rawAlbumArtist = file.cueArtist?.takeIf { it.isNotBlank() } ?: source.albumArtist,
+            rawTrackNumber = if (split) null else source.track,
             rawDiscNumber = source.disc,
             cueTrackNumber = file.cueTrackNumber,
             cueDiscNumber = file.cueDiscNumber,
@@ -362,23 +369,22 @@ class MetadataExtractor @Inject constructor(
             rawDiscNumber: String? = null,
             cueTrackNumber: Int? = null,
             cueDiscNumber: Int? = null,
+            rawAlbumArtist: String? = null,
         ): TrackMetadata {
-            val fileNameOrder = parseFileNameOrder(fileName)
+            val albumArtist = sanitizeTag(rawAlbumArtist)
+            val artist = sanitizeTag(rawArtist) ?: albumArtist ?: TrackMetadata.UNKNOWN_ARTIST
+            val track = parseIndexNumber(rawTrackNumber) ?: cueTrackNumber
+            val disc = parseIndexNumber(rawDiscNumber) ?: cueDiscNumber
+            val fileNameOrder = if (track == null || disc == null) parseFileNameOrder(fileName) else null
             return TrackMetadata(
                 title = resolveTitle(rawTitle, fileName),
-                artist = resolveArtist(rawArtist),
+                artist = artist,
+                albumArtist = albumArtist,
                 album = resolveAlbum(rawAlbum),
                 durationMs = parseDurationMs(rawDuration),
-                albumId = buildAlbumId(rawAlbum = rawAlbum, rawArtist = rawArtist),
-                // Precedence: the file's own tag is most specific, then the
-                // album's cue sheet, then the numbering embedded in the file
-                // name. A lower-priority source never overrides a higher one.
-                trackNumber = parseIndexNumber(rawTrackNumber)
-                    ?: cueTrackNumber
-                    ?: fileNameOrder.trackNumber,
-                discNumber = parseIndexNumber(rawDiscNumber)
-                    ?: cueDiscNumber
-                    ?: fileNameOrder.discNumber,
+                albumId = buildAlbumId(rawAlbum, albumArtist ?: artist),
+                trackNumber = track ?: fileNameOrder?.trackNumber,
+                discNumber = disc ?: fileNameOrder?.discNumber,
                 artworkBytes = artworkBytes,
                 fullArtworkBytes = fullArtworkBytes,
             )
@@ -469,9 +475,7 @@ class MetadataExtractor @Inject constructor(
             val normalized = "${normalizeTag(album)}|${normalizeTag(artist)}"
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest(normalized.toByteArray(Charsets.UTF_8))
-            return digest.take(16).joinToString(separator = "") { byte ->
-                (byte.toInt() and 0xFF).toString(16).padStart(2, '0')
-            }
+            return digest.toHexString(0, 16)
         }
 
         /**

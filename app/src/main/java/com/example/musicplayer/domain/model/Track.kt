@@ -39,4 +39,5 @@ data class Track(
     val dateAdded: Long,
     val fullArtworkUri: String? = null,
     val cueStartOffsetMs: Long = 0,
+    val albumArtist: String? = null,
 )

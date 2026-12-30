@@ -11,6 +11,20 @@ import org.junit.Test
 class MetadataExtractorTest {
 
     @Test
+    fun compilationUsesAlbumArtistWithoutReplacingTrackArtists() {
+        fun song(artist: String, credit: String?) = MetadataExtractor.buildMetadata(
+            "track.mp3", "Track", artist, "Hits", "1000", rawAlbumArtist = credit,
+        )
+        val first = song("Singer", " Various Artists ")
+        assertEquals("Singer", first.artist)
+        assertEquals("Various Artists", first.albumArtist)
+        assertEquals(first.albumId, song("Guest", "VARIOUS ARTISTS").albumId)
+        assertNotEquals(first.albumId, song("Singer", "Another Band").albumId)
+        assertEquals(song("Singer", null).albumId, song("Singer", " ").albumId)
+        assertEquals("Band", song(" ", "Band").artist)
+    }
+
+    @Test
     fun buildMetadata_mapsAvailableTags() {
         val artwork = byteArrayOf(1, 2, 3)
         val fullArtwork = byteArrayOf(4, 5, 6, 7)

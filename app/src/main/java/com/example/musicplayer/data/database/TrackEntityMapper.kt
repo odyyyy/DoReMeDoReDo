@@ -42,6 +42,7 @@ fun DiscoveredAudioFile.toTrackEntity(
     trackNumber = metadata.trackNumber,
     discNumber = metadata.discNumber,
     albumId = metadata.albumId,
+    albumArtist = metadata.albumArtist,
     artworkUri = artworkUri,
     fullArtworkUri = fullArtworkUri,
     cueStartOffsetMs = cueStartOffsetMs,

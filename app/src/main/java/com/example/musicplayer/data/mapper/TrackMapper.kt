@@ -18,6 +18,7 @@ fun TrackEntity.toTrack(): Track = Track(
     trackNumber = trackNumber,
     discNumber = discNumber,
     albumId = albumId,
+    albumArtist = albumArtist,
     artworkUri = artworkUri,
     dateAdded = dateAdded,
     fullArtworkUri = fullArtworkUri,

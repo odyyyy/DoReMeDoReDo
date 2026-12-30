@@ -13,6 +13,22 @@ import org.junit.Test
 
 class GetAlbumsUseCaseTest {
 
+    @Test
+    fun largeCompilationLibraryKeepsEachTrackInExactlyOneOrderedAlbum() {
+        val tracks = List(10_000) { index ->
+            track("uri://$index", "Song", "Singer $index", albumId = "album-${index / 10}")
+                .copy(albumArtist = "Band ${index / 10}", trackNumber = 10 - index % 10)
+        }
+        val albums = indexAlbums(tracks)
+        assertEquals(1_000, albums.size)
+        for ((album, members) in albums) {
+            val group = album.id.substringAfter('-').toInt()
+            assertEquals("Band $group", album.artist)
+            assertEquals(10, album.trackCount)
+            assertEquals((9 downTo 0).map { tracks[group * 10 + it] }, members)
+        }
+    }
+
     private fun track(
         uri: String,
         title: String,

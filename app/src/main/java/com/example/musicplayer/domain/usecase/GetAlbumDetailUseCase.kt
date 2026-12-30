@@ -55,7 +55,7 @@ internal fun List<Track>.toAlbumDetail(albumId: String): AlbumDetail? {
         album = Album(
             id = albumId,
             title = first.album,
-            artist = first.artist,
+            artist = firstNotNullOfOrNull { it.albumArtist } ?: first.artist,
             trackCount = size,
             artworkUri = coverTrack?.artworkUri?.takeIf { it.isNotBlank() },
             fullArtworkUri = coverTrack?.fullArtworkUri?.takeIf { it.isNotBlank() },

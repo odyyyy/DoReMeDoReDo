@@ -2842,3 +2842,14 @@ Remove the stutter and flash that occurred only when returning from the playback
 **Status:** DONE
 
 - Remove the long-press hint and its spacing from the queue. Keep the notice that explains why reordering is unavailable during shuffle.
+
+## Task 68 — Reduce scan work and verify track and album assignment
+
+**Status:** DONE
+
+- Skip per-source grouping and URI rebuilding for ordinary imports. Deduplicate document URIs before extraction and avoid CUE filename normalization in folders without hints.
+- Reuse successfully stored artwork across batches using weak keys. Five tracks sharing two cached images now require two successful store calls instead of four.
+- Group tagged compilations by album artist while retaining track artists. Room 10 preserves existing rows and requests a one-time metadata refresh for tagged albums and CUE splits.
+- Respect split track numbers and recognize encoded CUE fragments when retaining rows after a malformed sheet.
+- Debug assemblies and unit tests passed, including an ordering and membership check for 10,000 synthetic tracks in 1,000 albums. End-to-end SAF import timings remain unmeasured.
+- API 37 emulator passed all 57 focused scanner, extractor, migration and DAO tests.

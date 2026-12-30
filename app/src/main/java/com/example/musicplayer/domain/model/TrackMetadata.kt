@@ -32,6 +32,7 @@ data class TrackMetadata(
     val discNumber: Int? = null,
     val artworkBytes: ByteArray? = null,
     val fullArtworkBytes: ByteArray? = null,
+    val albumArtist: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -39,6 +40,7 @@ data class TrackMetadata(
         return title == other.title &&
             artist == other.artist &&
             album == other.album &&
+            albumArtist == other.albumArtist &&
             durationMs == other.durationMs &&
             albumId == other.albumId &&
             trackNumber == other.trackNumber &&
@@ -51,6 +53,7 @@ data class TrackMetadata(
         var result = title.hashCode()
         result = 31 * result + artist.hashCode()
         result = 31 * result + album.hashCode()
+        result = 31 * result + (albumArtist?.hashCode() ?: 0)
         result = 31 * result + durationMs.hashCode()
         result = 31 * result + albumId.hashCode()
         result = 31 * result + (trackNumber ?: 0)

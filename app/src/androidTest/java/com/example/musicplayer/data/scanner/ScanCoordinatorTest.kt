@@ -840,7 +840,8 @@ class ScanCoordinatorTest {
         coordinator.scanFolder(FOLDER)
         val originalSplits = dao.getAll().associateBy { it.uri }
         assertEquals(2, originalSplits.size)
-        assertTrue(originalSplits.keys.all { "#cue/" in it })
+        fun isSplit(uri: String) = Uri.parse(uri).fragment?.startsWith("cue/") == true
+        assertEquals(setOf("cue/1", "cue/2"), originalSplits.keys.map { Uri.parse(it).fragment }.toSet())
 
         cue = cue.replace("00:10:00", "missing")
         includeNewAudio = true
@@ -848,7 +849,7 @@ class ScanCoordinatorTest {
         val completed = outcome.state as ScanState.Completed
         assertTrue(completed.summary.warnings.isNotEmpty())
         assertEquals(ScanPersistence(1, 0, 2, 0), completed.persistence)
-        assertEquals(originalSplits, dao.getAll().filter { "#cue/" in it.uri }.associateBy { it.uri })
+        assertEquals(originalSplits, dao.getAll().filter { isSplit(it.uri) }.associateBy { it.uri })
         assertEquals(1, dao.getAll().count { it.uri.endsWith("new.flac") })
         assertEquals(3, dao.count())
 
@@ -863,7 +864,7 @@ class ScanCoordinatorTest {
 
         cue = cue.replace("missing", "00:10:00")
         coordinator.scanFolder(FOLDER)
-        assertEquals(originalSplits.keys, dao.getAll().filter { "#cue/" in it.uri }.map { it.uri }.toSet())
+        assertEquals(originalSplits.keys, dao.getAll().filter { isSplit(it.uri) }.map { it.uri }.toSet())
         assertEquals(3, dao.count())
     }
 
@@ -926,11 +927,13 @@ class ScanCoordinatorTest {
         }
 
         val storedUris = store.stored.keys.toSet()
+        store.writes = 0
         metadata.beforeBatch = {}
         val retry = coordinator.scanFolder(FOLDER) as ScanOutcome.Executed
         val completed = retry.state as ScanState.Completed
         assertEquals(ScanPersistence(files.size, 0, 0, 1), completed.persistence)
         assertEquals(files.size, dao.count())
+        assertEquals(2, store.writes)
         assertEquals(storedUris, store.stored.keys.toSet())
         for (row in dao.getAll()) {
             assertTrue(store.stored.getValue(requireNotNull(row.artworkUri)).contentEquals(cover))
@@ -994,6 +997,16 @@ class ScanCoordinatorTest {
     }
 
     // --- helpers -------------------------------------------------------------
+
+    @Test
+    fun repeatedDocumentIsIndexedOnceAndSkippedOnRescan() = runBlocking {
+        val audio = file("song.mp3")
+        val scanner = coordinator(FakeDiscovery(success(audio, audio)))
+        scanner.scanFolder(FOLDER)
+        scanner.scanFolder(FOLDER)
+        assertEquals(1, metadata.reads)
+        assertEquals(1, dao.count())
+    }
 
     private fun coordinator(
         discovery: AudioFileDiscovery,
@@ -1104,7 +1117,10 @@ class ScanCoordinatorTest {
         var cleanups = 0
         var failFull = false
 
+        var writes = 0
+
         override suspend fun store(artworkBytes: ByteArray): String? {
+            writes++
             if (artworkBytes.isEmpty() || (failFull && artworkBytes[0] == 2.toByte())) return null
             stored.entries.firstOrNull { it.value.contentEquals(artworkBytes) }?.let { return it.key }
             val uri = "file:///artwork/${stored.size}.jpg"
