@@ -54,9 +54,9 @@ internal fun StartupLogo(enabled: Flow<Boolean>) {
             ) { finished = true },
         contentAlignment = Alignment.Center,
     ) {
-        // Match the system splash viewport. The disc centre is at (570, 601).
+        // Match the system splash viewport. The disc centre is at (475, 506).
         val layer = Modifier.size(288.dp)
-        val center = TransformOrigin(0.5f, 601f / 1140f)
+        val center = TransformOrigin(0.5f, 506f / 950f)
         Image(
             painterResource(R.drawable.startup_disc),
             contentDescription = null,
@@ -94,13 +94,13 @@ internal fun StartupLogo(enabled: Flow<Boolean>) {
             contentDescription = null,
             modifier = layer.graphicsLayer {
                 // Pop out from the tail, overshoot, then settle back onto the disc.
-                transformOrigin = TransformOrigin(612f / 1140f, 450f / 1140f)
+                transformOrigin = TransformOrigin(517f / 950f, 355f / 950f)
                 val t = elapsed.value
-                alpha = t.phase(365, 435)
-                scaleX = 1.16f * t.phase(365, 575) - .21f * t.phase(575, 680) +
-                    .05f * t.phase(680, 770)
+                alpha = t.phase(315, 385)
+                scaleX = 1.16f * t.phase(315, 525) - .21f * t.phase(525, 630) +
+                    .05f * t.phase(630, 720)
                 scaleY = scaleX
-                rotationZ = -12f + 16f * t.phase(365, 575) - 4f * t.phase(575, 730)
+                rotationZ = -12f + 16f * t.phase(315, 525) - 4f * t.phase(525, 680)
             },
         )
     }

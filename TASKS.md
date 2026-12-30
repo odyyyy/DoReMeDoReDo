@@ -2896,3 +2896,28 @@ Remove the stutter and flash that occurred only when returning from the playback
 **Status:** DONE
 
 - Matched the Settings top inset to the 8 dp inset on Tracks and Albums. Kept track counts and removed the sort label and separator. Debug assembly and all 165 unit tests passed.
+
+## Task 75 — Add a musical note and enlarge the adaptive icon
+
+**Status:** DONE
+
+- Added an eighth note before the three original symbols in the in-app logo, startup bubble and both adaptive launcher variants.
+- Increased launcher scale by 7.1%. Sampled outlines reach 32.44 dp or less from center within the 33 dp safe radius. Debug assembly and unit test tasks succeeded.
+
+## Task 76 — Shorten the gap after the Play press
+
+**Status:** DONE
+
+- Shifted the bubble animation about 70 ms earlier while preserving its bounce and the 1.5 second total duration. Debug assembly passed.
+
+## Task 77 — Enlarge the startup animation
+
+**Status:** DONE
+
+- Enlarged all launch layers by 20% and adjusted the animation pivots to match. The system splash uses the same disc and Play layers. Debug assembly passed.
+
+## Task 78 — Center the launcher artwork
+
+**Status:** DONE
+
+- Centered the complete outline on both axes for color and monochrome adaptive icons. Moved the bubble slightly inward to keep the original scale within the 33 dp safe radius. Checked opposing margins numerically and assembled debug successfully.
