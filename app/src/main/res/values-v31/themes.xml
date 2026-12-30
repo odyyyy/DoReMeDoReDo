@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.DoReMeDoReDo.Starting" parent="Theme.DoReMeDoReDo">
+        <item name="android:windowSplashScreenBackground">@color/solid_launcher_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_solid_launcher</item>
+    </style>
+</resources>

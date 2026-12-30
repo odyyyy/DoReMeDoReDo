@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity() {
     lateinit var settingsRepository: SettingsRepository
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(R.style.Theme_DoReMeDoReDo)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {

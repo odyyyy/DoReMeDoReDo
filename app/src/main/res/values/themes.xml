@@ -4,4 +4,8 @@
     <style name="Theme.DoReMeDoReDo" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/background_dark</item>
     </style>
+
+    <style name="Theme.DoReMeDoReDo.Starting" parent="Theme.DoReMeDoReDo">
+        <item name="android:windowBackground">@drawable/launch_background</item>
+    </style>
 </resources>

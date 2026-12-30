@@ -2853,3 +2853,18 @@ Remove the stutter and flash that occurred only when returning from the playback
 - Respect split track numbers and recognize encoded CUE fragments when retaining rows after a malformed sheet.
 - Debug assemblies and unit tests passed, including an ordering and membership check for 10,000 synthetic tracks in 1,000 albums. End-to-end SAF import timings remain unmeasured.
 - API 37 emulator passed all 57 focused scanner, extractor, migration and DAO tests.
+
+## Task 69 — Use the Solid logo for the launcher and startup
+
+**Status:** Integration verified, template cleanup blocked
+
+- Use the supplied adaptive icon for both launcher entries with five legacy PNG densities and a separate monochrome mask. The original artwork fits inside the 33 dp safe radius.
+- Show the logo on the launch window and during library preparation and scanning.
+- Debug assembly succeeded and all 165 debug unit tests passed. Launcher shapes were checked geometrically only.
+- The unused template launcher resources remain because the available IDE file tools cannot delete files and shell edits are prohibited.
+
+## Task 70 — Center the adaptive launcher icon
+
+**Status:** DONE
+
+- Centered the disc horizontally and moved the bubble 30 viewport units left relative to the disc in both color and monochrome layers. Debug assembly passed.

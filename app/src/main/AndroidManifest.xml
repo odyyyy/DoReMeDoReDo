@@ -17,15 +17,15 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="false"
         android:fullBackupContent="@xml/backup_rules"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_solid_launcher"
         android:label="@string/app_name"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:roundIcon="@mipmap/ic_solid_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.DoReMeDoReDo">
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:theme="@style/Theme.DoReMeDoReDo"
+            android:theme="@style/Theme.DoReMeDoReDo.Starting"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
