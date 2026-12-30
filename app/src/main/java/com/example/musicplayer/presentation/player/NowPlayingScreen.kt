@@ -5,6 +5,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,6 +44,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,8 +108,8 @@ private const val SEEK_SETTLE_TOLERANCE_MS = 1_000L
 fun NowPlayingScreen(
     onBackClicked: () -> Unit,
     onOpenQueue: () -> Unit,
-    onOpenAlbum: (String) -> Unit = {},
     modifier: Modifier = Modifier,
+    onOpenAlbum: (String) -> Unit = {},
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -161,14 +169,17 @@ fun NowPlayingContent(
     // so this screen deliberately does not paint another opaque full-screen
     // layer: it would be drawn (and overdrawn) underneath the artwork wash on
     // every frame.
-    Box(
+    BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
     ) {
+        val scrollControls = maxHeight < 540.dp || LocalDensity.current.fontScale > 1.3f ||
+            state?.errorMessage != null
         NowPlayingBackground(state = state)
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (scrollControls) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             NowPlayingHeader(onBackClicked = onBackClicked)
@@ -194,12 +205,12 @@ fun NowPlayingContent(
             // window shrinks the image instead of pushing controls off screen.
             // Horizontal swipes switch tracks, and a tap opens the album.
             val swipeThresholdPx = with(LocalDensity.current) { 64.dp.toPx() }
-            var dragOffset by remember(state.trackUri) { mutableStateOf(0f) }
+            var dragOffset by remember(state.trackUri, state.occurrence) { mutableFloatStateOf(0f) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .pointerInput(state.trackUri) {
+                    .then(if (scrollControls) Modifier.height(160.dp) else Modifier.weight(1f))
+                    .pointerInput(state.trackUri, state.occurrence) {
                         detectHorizontalDragGestures(
                             onDragCancel = { dragOffset = 0f },
                             onDragEnd = {
@@ -477,39 +488,62 @@ private fun SeekBar(
     val durationMs = current?.durationMs ?: 0L
     val isSeekable = current?.isSeekable == true
 
-    var scrubbedMs by remember(current?.trackUri) { mutableStateOf<Long?>(null) }
-
-    // Drop the scrubbed position once playback reports the seeked position.
-    LaunchedEffect(current?.positionMs, current?.trackUri) {
-        val target = scrubbedMs ?: return@LaunchedEffect
-        val reported = current?.positionMs ?: return@LaunchedEffect
-        if (abs(reported - target) <= SEEK_SETTLE_TOLERANCE_MS) scrubbedMs = null
+    var dragging by remember(current?.trackUri, current?.occurrence) { mutableStateOf<Long?>(null) }
+    var pending by remember(current?.trackUri, current?.occurrence) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(pending, current?.occurrence, current?.trackUri) {
+        if (pending != null) {
+            delay(2_000L)
+            pending = null
+        }
     }
-
+    LaunchedEffect(current?.positionMs, pending) {
+        val target = pending ?: return@LaunchedEffect
+        val reported = current?.positionMs ?: return@LaunchedEffect
+        if (abs(reported - target) <= SEEK_SETTLE_TOLERANCE_MS) pending = null
+    }
+    val scrubbedMs = dragging ?: pending
     val fraction = when {
-        scrubbedMs != null -> seekPositionFraction(scrubbedMs ?: 0L, durationMs)
+        scrubbedMs != null -> seekPositionFraction(scrubbedMs, durationMs)
         current != null -> current.fraction
         else -> 0f
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Slider(
-            value = fraction,
-            onValueChange = { value -> scrubbedMs = positionForFraction(value, durationMs) },
-            onValueChangeFinished = { scrubbedMs?.let(onSeekTo) },
-            enabled = isSeekable,
-            colors = SliderDefaults.colors(
-                thumbColor = colors.primary,
-                activeTrackColor = colors.primary,
-                inactiveTrackColor = colors.surfaceContainerHigh,
-                disabledThumbColor = colors.onSurfaceVariant,
-                disabledActiveTrackColor = colors.surfaceContainerHigh,
-                disabledInactiveTrackColor = colors.surfaceContainerHigh,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics { contentDescription = "Playback position" },
-        )
+        key(current?.trackUri, current?.occurrence) {
+            val interactions = remember { MutableInteractionSource() }
+            LaunchedEffect(interactions) {
+                interactions.interactions.collect { event ->
+                    if (event is DragInteraction.Cancel) dragging = null
+                }
+            }
+            Slider(
+                value = fraction,
+                interactionSource = interactions,
+                onValueChange = { value ->
+                    pending = null
+                    dragging = positionForFraction(value, durationMs)
+                },
+                onValueChangeFinished = {
+                    dragging?.let { target ->
+                        dragging = null
+                        pending = target
+                        onSeekTo(target)
+                    }
+                },
+                enabled = isSeekable,
+                colors = SliderDefaults.colors(
+                    thumbColor = colors.primary,
+                    activeTrackColor = colors.primary,
+                    inactiveTrackColor = colors.surfaceContainerHigh,
+                    disabledThumbColor = colors.onSurfaceVariant,
+                    disabledActiveTrackColor = colors.surfaceContainerHigh,
+                    disabledInactiveTrackColor = colors.surfaceContainerHigh,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "Playback position" },
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),

@@ -10,6 +10,17 @@ import org.junit.Test
 
 /** Unit tests for the seek-bar state projection and its math. */
 class PlaybackProgressTest {
+    @Test
+    fun cueIdentityAndRepeatedOccurrencesFollowThePlaybackItem() {
+        val split = track.copy(mediaId = track.uri + "#cue/2")
+        val state = PlaybackState(currentTrack = split, occurrence = 1L)
+        assertEquals(split.mediaId, state.toPlayerUiState()?.trackUri)
+        assertEquals(split.mediaId, state.toPlaybackProgress()?.trackUri)
+        val repeated = state.copy(occurrence = 2L)
+        assertTrue(state.toPlaybackProgress() != repeated.toPlaybackProgress())
+        assertTrue(state.toPlayerUiState() != repeated.toPlayerUiState())
+    }
+
 
     private val track = PlaybackTrack(
         uri = "content://music/track-1",

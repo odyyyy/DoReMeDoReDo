@@ -142,8 +142,7 @@ class MetadataExtractor @Inject constructor(
             return MetadataResult.Failure(
                 file = file,
                 error = error,
-                message = "Failed to read metadata for '${file.name}': " +
-                    (error.localizedMessage ?: error.message ?: "unknown error"),
+                message = "Could not read audio metadata.",
             )
         }
         val duration = if (split) {
@@ -304,13 +303,11 @@ class MetadataExtractor @Inject constructor(
         /**
          * Number of files metadata may be read from at once.
          *
-         * Each read is dominated by `MediaMetadataRetriever` and SAF I/O rather
-         * than CPU, so bounded parallelism hides provider latency. The fan-out
-         * is capped at 8 to avoid decoding several full-resolution covers
-         * simultaneously on memory-constrained devices.
+         * Each 2048-square ARGB decode can require 16 MiB before JPEG encoding.
+         * Limit concurrent reads as they also retain the raw embedded bytes.
          */
         private val SCAN_EXTRACTION_PARALLELISM: Int
-            get() = minOf(8, Runtime.getRuntime().availableProcessors())
+            get() = minOf(2, Runtime.getRuntime().availableProcessors())
 
         /** Bytes of the SHA-256 digest used as an embedded-artwork cache key. */
         private const val ARTWORK_KEY_HASH_BYTES = 16
@@ -609,7 +606,7 @@ class MetadataExtractor @Inject constructor(
             maxBytes: Int = MAX_ARTWORK_BYTES,
         ): ByteArray? = ByteArrayOutputStream().use { output ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
-            output.toByteArray().takeIf { it.isNotEmpty() && it.size <= maxBytes }
+            if (output.size() in 1..maxBytes) output.toByteArray() else null
         }
     }
 }

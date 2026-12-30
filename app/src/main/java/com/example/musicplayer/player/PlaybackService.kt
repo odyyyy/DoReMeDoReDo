@@ -1,12 +1,17 @@
 package com.example.musicplayer.player
 
 import android.app.PendingIntent
+import android.os.Process
+import android.util.Log
 import android.content.Intent
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaLibraryInfo
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import com.example.musicplayer.domain.repository.FolderRepository
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -15,6 +20,7 @@ import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.example.musicplayer.MainActivity
 import com.example.musicplayer.data.mapper.toTrack
@@ -25,7 +31,10 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -73,6 +82,9 @@ class PlaybackService : MediaSessionService() {
     @Inject
     lateinit var trackRepository: TrackRepository
 
+    @Inject
+    lateinit var folderRepository: FolderRepository
+
     private var mediaSession: MediaSession? = null
     private var volumeNormalizer: VolumeNormalizer? = null
     private var serviceJob: Job? = null
@@ -80,7 +92,9 @@ class PlaybackService : MediaSessionService() {
     private var saveStateJob: Job? = null
     private var saveStateListener: Player.Listener? = null
 
-    /** Last snapshot handed to DataStore, so duplicate writes are skipped. */
+    private val saveMutex = Mutex()
+
+    /** Last confirmed snapshot, accessed on Main. */
     private var lastSavedState: LastPlaybackState? = null
 
     /**
@@ -123,6 +137,18 @@ class PlaybackService : MediaSessionService() {
         volumeNormalizer = normalizer
 
         player.addListener(object : Player.Listener {
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (reason != Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) return
+                // Timeline is immutable. Only walk it on IO if a retired grant exists.
+                folderRepository.setQueueUsage { tree ->
+                    val window = Timeline.Window()
+                    (0 until timeline.windowCount).any { index ->
+                        timeline.getWindow(index, window).mediaItem.mediaId.startsWith("$tree/")
+                    }
+                }
+                serviceScope?.launch { folderRepository.releaseUnused() }
+            }
+
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 normalizer.onAudioSessionIdChanged(audioSessionId)
             }
@@ -155,13 +181,19 @@ class PlaybackService : MediaSessionService() {
         // the saved state or track lookup is pending.
         startSavingLastPlaybackState(player)
         scope.launch(Dispatchers.Main.immediate) {
-            restoreLastPlaybackState(
-                player = player,
-                readSavedState = { settingsRepository.lastPlaybackState.first() },
-                findTrack = { trackRepository.getByUri(it)?.toTrack() },
-                onMissingTrack = ::clearLastPlaybackState,
-                onRestoring = { lastSavedState = it },
-            )
+            try {
+                restoreLastPlaybackState(
+                    player = player,
+                    readSavedState = { settingsRepository.lastPlaybackState.first() },
+                    findTrack = { trackRepository.getByUri(it)?.toTrack() },
+                    onMissingTrack = ::clearLastPlaybackState,
+                    onRestoring = { enqueueSave(it) },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("PlaybackService", "Could not restore playback")
+            }
         }
     }
 
@@ -180,6 +212,8 @@ class PlaybackService : MediaSessionService() {
             release()
         }
         mediaSession = null
+        folderRepository.setQueueUsage { false }
+        exitSaveScope.launch { folderRepository.releaseUnused() }
         super.onDestroy()
     }
 
@@ -208,9 +242,18 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                // Pausing is the most common way to leave the app; persist the
-                // exact position instead of waiting for the next periodic tick.
-                if (!isPlaying) saveLastPlaybackState(player)
+                saveStateJob?.cancel()
+                saveStateJob = null
+                if (isPlaying) {
+                    saveStateJob = scope.launch {
+                        while (isActive) {
+                            delay(SAVE_STATE_INTERVAL_MS)
+                            if (player.isPlaying) saveLastPlaybackState(player)
+                        }
+                    }
+                } else {
+                    saveLastPlaybackState(player)
+                }
             }
 
             override fun onPositionDiscontinuity(
@@ -235,13 +278,7 @@ class PlaybackService : MediaSessionService() {
         }
         saveStateListener = listener
         player.addListener(listener)
-
-        saveStateJob = scope.launch {
-            while (isActive) {
-                delay(SAVE_STATE_INTERVAL_MS)
-                if (player.isPlaying) saveLastPlaybackState(player)
-            }
-        }
+        if (player.isPlaying) listener.onIsPlayingChanged(true)
     }
 
     /**
@@ -262,17 +299,25 @@ class PlaybackService : MediaSessionService() {
                 player.currentPosition.coerceAtLeast(0L)
             },
         )
-        if (state == lastSavedState) return
-        lastSavedState = state
-        (serviceScope ?: exitSaveScope).launch {
-            settingsRepository.setLastPlaybackState(state)
-        }
+        enqueueSave(state)
     }
 
-    private fun clearLastPlaybackState() {
-        lastSavedState = null
-        (serviceScope ?: exitSaveScope).launch {
-            settingsRepository.setLastPlaybackState(null)
+    private fun clearLastPlaybackState() = enqueueSave(null)
+
+    // A pending clear must also finish when the service stops with an empty queue.
+    private fun enqueueSave(state: LastPlaybackState?) {
+        exitSaveScope.launch {
+            saveMutex.withLock {
+                if (state != null && state == lastSavedState) return@withLock
+                try {
+                    settingsRepository.setLastPlaybackState(state)
+                    lastSavedState = state
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("PlaybackService", "Could not persist playback")
+                }
+            }
         }
     }
 
@@ -291,45 +336,28 @@ class PlaybackService : MediaSessionService() {
         saveStateListener = null
         saveStateJob?.cancel()
         saveStateJob = null
-
-        val item = player.currentMediaItem ?: return
-        val state = LastPlaybackState(
-            trackUri = item.mediaId,
-            positionMs = if (player.playbackState == Player.STATE_ENDED) {
-                0L
-            } else {
-                player.currentPosition.coerceAtLeast(0L)
-            },
-        )
-        exitSaveScope.launch {
-            settingsRepository.setLastPlaybackState(state)
-        }
+        saveLastPlaybackState(player)
     }
 
-    /**
-     * Exposes the read-only shuffle-order command to the app's controller and
-     * the one shuffle mutation a `MediaController` cannot perform itself.
-     *
-     * Media3 keeps the shuffle traversal order private on the
-     * `androidx.media3.common.Player` surface exposed through a [MediaSession],
-     * so the service answers a custom command
-     * with a projection of `ExoPlayer.shuffleOrder`. The controller only reads
-     * it to render the Queue in the order shuffle will play; nothing about the
-     * player or its position is changed.
-     *
-     * The second command draws a *new* random order. Media3 creates the order
-     * once per playlist, so without it every later toggle of shuffle mode would
-     * replay the same order (and the same first track) for the whole life of the
-     * queue.
-     */
+    /** Internal commands are checked both at connection and at dispatch. */
     private inner class PlaybackSessionCallback : MediaSession.Callback {
+
+        private fun isInternal(controller: MediaSession.ControllerInfo): Boolean =
+            canUseQueueCommands(
+                controller.uid, controller.packageName, controller.isTrusted,
+                Process.myUid(), packageName,
+            )
 
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
+            if (!isInternal(controller)) {
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller).build()
+            }
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                 .buildUpon()
+                .add(PlaybackSessionCommands.playNext)
                 .add(PlaybackSessionCommands.getShuffleOrder)
                 .add(PlaybackSessionCommands.regenerateShuffleOrder)
                 .build()
@@ -347,7 +375,11 @@ class PlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> =
-            when (customCommand.customAction) {
+            if (!isInternal(controller)) {
+                Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+            } else when (customCommand.customAction) {
+                PlaybackSessionCommands.ACTION_PLAY_NEXT ->
+                    Futures.immediateFuture(insertNext(args))
                 PlaybackSessionCommands.ACTION_GET_SHUFFLE_ORDER -> {
                     val extras = Bundle().apply {
                         putIntArray(
@@ -366,15 +398,35 @@ class PlaybackService : MediaSessionService() {
                             if (regenerateShuffleOrder()) {
                                 SessionResult.RESULT_SUCCESS
                             } else {
-                                SessionResult.RESULT_ERROR_INVALID_STATE
+                                SessionError.ERROR_INVALID_STATE
                             },
                         ),
                     )
 
                 else -> Futures.immediateFuture(
-                    SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED),
+                    SessionResult(SessionError.ERROR_NOT_SUPPORTED),
                 )
             }
+
+        private fun insertNext(args: Bundle): SessionResult {
+            val player = mediaSession?.player as? ExoPlayer
+                ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+            val item = args.getBundle(PlaybackSessionCommands.EXTRA_ITEM)?.let {
+                runCatching { MediaItem.fromBundle(it, MediaLibraryInfo.INTERFACE_VERSION) }.getOrNull()
+            } ?: return SessionResult(SessionError.ERROR_BAD_VALUE)
+            val count = player.mediaItemCount
+            if (!player.shuffleModeEnabled || count == 0) {
+                player.addMediaItem((player.currentMediaItemIndex + 1).coerceIn(0, count), item)
+                return SessionResult(SessionResult.RESULT_SUCCESS)
+            }
+            val order = currentShuffleOrder()
+            if (order.size != count) return SessionResult(SessionError.ERROR_INVALID_STATE)
+            val next = orderWithNext(order, player.currentMediaItemIndex)
+                ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+            player.addMediaItem(item)
+            player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(next, System.nanoTime()))
+            return SessionResult(SessionResult.RESULT_SUCCESS)
+        }
 
         /**
          * Replaces the player's shuffle order with a freshly randomised one.

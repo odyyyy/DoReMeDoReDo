@@ -140,7 +140,7 @@ class ScanCoordinator @Inject constructor(
             // Scanning, with the library left untouched.
             fail(
                 folderUri = folderString,
-                message = "Scan failed: ${e.localizedMessage ?: e.message ?: "unknown error"}",
+                message = "Scan failed. Check folder access and retry.",
             )
         }
     }
@@ -157,7 +157,7 @@ class ScanCoordinator @Inject constructor(
             // Persistence failed partway: keep reporting failure, never wipe.
             return fail(
                 folderUri = folderUri,
-                message = "Could not save scan results: ${e.localizedMessage ?: e.message ?: "unknown error"}",
+                message = "Could not save scan results. Check free space and retry.",
             )
         }
 
@@ -176,7 +176,7 @@ class ScanCoordinator @Inject constructor(
         } catch (e: Exception) {
             return fail(
                 folderUri = folderUri,
-                message = "Could not record the completed scan: ${e.localizedMessage ?: e.message ?: "unknown error"}",
+                message = "Could not record the completed scan. Check free space and retry.",
             )
         }
 
@@ -221,9 +221,7 @@ class ScanCoordinator @Inject constructor(
         val referencedArtworkUris = existingByUri.values.flatMapTo(HashSet()) { entity ->
             listOfNotNull(entity.artworkUri, entity.fullArtworkUri)
         }
-        val availableArtworkUris = referencedArtworkUris.filterTo(HashSet()) { artworkUri ->
-            artworkStore.isStored(artworkUri)
-        }
+        val availableArtworkUris = artworkStore.storedReferences(referencedArtworkUris)
 
         var added = 0
         var updated = 0
@@ -239,22 +237,36 @@ class ScanCoordinator @Inject constructor(
         // itself is untouched. A row whose stored artwork file has disappeared
         // is re-read as well: its image can only be regenerated from the source
         // file.
-        val needsExtraction = discovered.filter { file ->
+        val changed = discovered.filter { file ->
             val existing = existingByUri[file.uri.toString()]
             existing == null ||
+                file.artworkReadFailed ||
                 !existing.artworkScanned ||
                 !existing.fullArtworkScanned ||
                 !existing.orderScanned ||
                 existing.hasMissingArtwork(availableArtworkUris) ||
                 !existing.isSameFile(size = file.size, modifiedAt = file.lastModified) ||
                 !existing.isSameCover(coverLastModified = file.artworkFileLastModified) ||
-                // CUE-described tracks are always re-read so the cue sheet's
-                // title/artist/album replace stale tags (e.g. Unknown Album)
-                // from a previous index of the same file.
-                file.cueTitle != null ||
-                file.cueAlbum != null ||
-                file.cueArtist != null ||
-                file.cueTrackNumber != null
+                existing.sidecarFingerprint != file.sidecarFingerprint
+        }
+
+        // A repaired sibling still needs the next boundary from the complete source group.
+        val changedSources = changed.mapNotNullTo(HashSet()) { file ->
+            if (file.uri.fragment == null) null else file.uri.toString().substringBefore('#')
+        }
+        val nextOffsets = mutableMapOf<Uri, Long>()
+        val needsExtraction = if (changedSources.isEmpty()) changed else {
+            val groups = discovered.filter { it.uri.fragment != null }
+                .groupBy { it.uri.toString().substringBefore('#') }
+            val files = changed.filterTo(ArrayList()) { it.uri.fragment == null }
+            for (source in changedSources) {
+                val siblings = groups.getValue(source).sortedBy { it.cueStartOffsetMs }
+                for (i in 1 until siblings.size) {
+                    nextOffsets[siblings[i - 1].uri] = siblings[i].cueStartOffsetMs
+                }
+                files.addAll(siblings)
+            }
+            files
         }
 
         val now = System.currentTimeMillis()
@@ -276,6 +288,12 @@ class ScanCoordinator @Inject constructor(
                 val existing = existingByUri[file.uri.toString()]
                 when (result) {
                     is MetadataResult.Success -> {
+                        val thumbnail = storeArtwork(result.metadata.artworkBytes)
+                        val full = storeArtwork(result.metadata.fullArtworkBytes)
+                        val retryThumbnail = thumbnail == null &&
+                            (result.metadata.artworkBytes != null || file.artworkReadFailed)
+                        val retryFull = full == null &&
+                            (result.metadata.fullArtworkBytes != null || file.artworkReadFailed)
                         rowsToWrite += file.toTrackEntity(
                             metadata = result.metadata,
                             // Preserve first-indexed time across rescans.
@@ -283,15 +301,10 @@ class ScanCoordinator @Inject constructor(
                             // Record the cover version this row was read from so a
                             // replaced folder cover is detected on the next scan.
                             artworkFileLastModified = file.artworkFileLastModified,
-                            // This file is being (re)read, so both artwork references
-                            // are rebuilt from the freshly extracted bytes. Re-storing
-                            // is content addressed: identical bytes keep the same URI
-                            // and a changed cover resolves to a new file, while the
-                            // stale one is dropped by the cleanup below. A small
-                            // source image yields the same bytes for both variants,
-                            // so the store writes a single file.
-                            artworkUri = storeArtwork(result.metadata.artworkBytes),
-                            fullArtworkUri = storeArtwork(result.metadata.fullArtworkBytes),
+                            artworkUri = if (retryThumbnail) existing?.artworkUri else thumbnail,
+                            fullArtworkUri = if (retryFull) existing?.fullArtworkUri else full,
+                            artworkScanned = !retryThumbnail,
+                            fullArtworkScanned = !retryFull,
                         )
                         if (existing == null) added++ else updated++
                     }
@@ -299,7 +312,7 @@ class ScanCoordinator @Inject constructor(
                     is MetadataResult.Failure -> {
                         if (existing == null) {
                             // Show the file with fallbacks rather than hiding it.
-                            rowsToWrite += fallbackEntity(file, indexedAt = now)
+                            rowsToWrite += fallbackEntity(file, now, nextOffsets[file.uri])
                             added++
                         } else {
                             // Existing row: keep the previously indexed metadata.
@@ -314,20 +327,20 @@ class ScanCoordinator @Inject constructor(
         val unchangedStamps = discovered.size - needsExtraction.size
         unchanged += unchangedStamps
 
-        trackRepository.upsertAll(rowsToWrite)
-
-        // Deletions run only after a completed traversal, and only last.
+        // A crash between stores leaves no valid marker, forcing a fresh scan.
         val discoveredUris = discovered.mapTo(HashSet(discovered.size)) { it.uri.toString() }
         val removedUris = existingByUri.keys - discoveredUris
         currentCoroutineContext().ensureActive()
-        trackRepository.deleteByUris(removedUris.toList())
-
-        // Only once the library is final: every stored image the library no
-        // longer references belongs to a removed track or a replaced cover. This
-        // is best effort by contract (ArtworkStore never throws), so an artwork
-        // problem can never fail an otherwise successful scan.
+        val references = if (rowsToWrite.isEmpty() && removedUris.isEmpty()) {
+            referencedArtworkUris
+        } else {
+            scanStatusRepository.invalidate()
+            trackRepository.applyScan(rowsToWrite, removedUris.toList())
+            trackRepository.getArtworkUris()
+        }
+        // Orphans can also remain after a cancelled import, even on an unchanged scan.
         currentCoroutineContext().ensureActive()
-        artworkStore.deleteUnreferenced(trackRepository.getArtworkUris())
+        artworkStore.deleteUnreferenced(references)
 
         return ScanPersistence(
             added = added,
@@ -351,12 +364,17 @@ class ScanCoordinator @Inject constructor(
      * Row for a newly discovered file whose metadata could not be read, using
      * the same fallbacks the extractor applies to missing tags.
      */
-    private fun fallbackEntity(file: DiscoveredAudioFile, indexedAt: Long) = TrackEntity(
+    private fun fallbackEntity(
+        file: DiscoveredAudioFile,
+        indexedAt: Long,
+        nextOffset: Long?,
+    ) = TrackEntity(
         uri = file.uri.toString(),
-        title = MetadataExtractor.resolveTitle(rawTitle = null, fileName = file.name),
-        artist = TrackMetadata.UNKNOWN_ARTIST,
-        album = TrackMetadata.UNKNOWN_ALBUM,
-        durationMs = 0L,
+        title = MetadataExtractor.resolveTitle(rawTitle = file.cueTitle, fileName = file.name),
+        artist = file.cueArtist ?: TrackMetadata.UNKNOWN_ARTIST,
+        album = file.cueAlbum ?: TrackMetadata.UNKNOWN_ALBUM,
+        cueStartOffsetMs = file.cueStartOffsetMs,
+        durationMs = nextOffset?.minus(file.cueStartOffsetMs) ?: 0L,
         trackNumber = file.cueTrackNumber,
         discNumber = file.cueDiscNumber,
         albumId = null,
@@ -364,7 +382,7 @@ class ScanCoordinator @Inject constructor(
         fullArtworkUri = null,
         artworkScanned = true,
         fullArtworkScanned = true,
-        orderScanned = true,
+        orderScanned = false,
         folderUri = file.parentFolderUri.toString(),
         fileSize = file.size,
         lastModified = file.lastModified,

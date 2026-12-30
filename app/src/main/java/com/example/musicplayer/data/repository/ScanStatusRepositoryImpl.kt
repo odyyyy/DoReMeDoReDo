@@ -50,6 +50,13 @@ class ScanStatusRepositoryImpl @Inject constructor(
         .distinctUntilChanged()
         .flowOn(ioDispatcher)
 
+    override suspend fun invalidate() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_INDEXED_FOLDER_URI)
+            prefs.remove(KEY_INDEXED_SCAN_AT)
+        }
+    }
+
     override suspend fun markCompleted(folderUri: String, completedAt: Long) {
         dataStore.edit { prefs ->
             prefs[KEY_INDEXED_FOLDER_URI] = folderUri

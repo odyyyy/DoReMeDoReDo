@@ -12,6 +12,20 @@ import org.junit.Test
  */
 class PlaybackQueueTest {
 
+    @Test
+    fun artworkUpdateReusesUnchangedRowsInLargeShuffledQueue() {
+        val original = PlaybackQueue(List(10_000) { item("id-$it") }, 200)
+        val reversed = original.inShuffleOrder(IntArray(original.size) { original.size - 1 - it }, 200)
+        val id = original.items[200].mediaId
+        val art = com.example.musicplayer.domain.model.TrackArtwork(id, "small", "full")
+        val updated = reversed.withArtwork(mapOf(id to art))
+        assertEquals("small", updated.currentItem?.artworkUri)
+        assertTrue(updated.withArtwork(mapOf(id to art)) === updated)
+        val restored = updated.inPlaylistOrder(200)
+        assertEquals("full", restored.currentItem?.fullArtworkUri)
+        assertEquals(9_999, original.items.indices.count { restored.items[it] === original.items[it] })
+    }
+
     private fun item(id: String) = PlaybackTrack(
         uri = "content://music/$id",
         mediaId = "content://music/$id",

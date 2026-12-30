@@ -59,6 +59,16 @@ android {
         }
     }
 
+    // Opt in for direct APK distribution. Bundles already split by ABI.
+    splits {
+        abi {
+            isEnable = providers.gradleProperty("splitApksByAbi").orNull == "true"
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("release")
@@ -103,6 +113,12 @@ ksp {
 }
 
 dependencies {
+    constraints {
+        implementation(libs.guava) {
+            because("GHSA-xxph-c9ww-hj94 affects older transitive Guava versions")
+        }
+    }
+
     // Core and lifecycle
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

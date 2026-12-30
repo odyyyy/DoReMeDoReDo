@@ -7,6 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -73,7 +74,7 @@ class QueueOpeningTest {
                 isPlaying = false,
                 canReorder = true,
                 onSelect = {},
-                onMove = { from, to -> move = from to to },
+                onMove = { from, to, _ -> move = from to to },
                 onRemove = {},
             )
         }
@@ -84,6 +85,41 @@ class QueueOpeningTest {
             up()
         }
         composeRule.runOnIdle { assertEquals(70 to 71, move) }
+    }
+
+    @Test
+    fun accessibleMovesRespectBoundariesAndShuffle() {
+        val queue = queueAt(0).copy(items = queueAt(0).items.take(2).mapIndexed { i, item ->
+            item.copy(title = "Row $i")
+        })
+        val enabled = mutableStateOf(true)
+        var moved: Pair<Int, Int>? = null
+        composeRule.setContent {
+            QueueList(
+                queue = queue,
+                listState = rememberQueueListState(queue),
+                isPlaying = false,
+                canReorder = enabled.value,
+                onSelect = {},
+                onMove = { from, to, snapshot ->
+                    check(snapshot === queue.items)
+                    moved = from to to
+                },
+                onRemove = {},
+            )
+        }
+        fun actions(index: Int) = composeRule.onNodeWithText("Row $index")
+            .fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        val down = actions(0).single()
+        assertEquals("Move down", down.label)
+        assertEquals("Move up", actions(1).single().label)
+        composeRule.runOnIdle {
+            check(down.action())
+            assertEquals(0 to 1, moved)
+            enabled.value = false
+        }
+        val config = composeRule.onNodeWithText("Row 0").fetchSemanticsNode().config
+        check(SemanticsActions.CustomActions !in config)
     }
 
     private fun queueAt(index: Int): PlaybackQueue {

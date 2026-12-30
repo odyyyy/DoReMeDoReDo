@@ -8,6 +8,10 @@ import kotlinx.coroutines.flow.Flow
  * Repository managing selected music folder preferences and SAF permissions.
  */
 interface FolderRepository {
+    /** The service supplies a snapshot of the playlist, including paused items. */
+    fun setQueueUsage(check: (String) -> Boolean)
+    suspend fun releaseUnused()
+
     /**
      * Emits the currently selected folder, or null if no folder has been selected.
      */
@@ -29,7 +33,7 @@ interface FolderRepository {
     suspend fun clearSelectedFolder()
 
     /**
-     * Checks if read access to the specified folder URI is currently valid.
+     * Checks whether the system holds a persisted read grant.
      */
     fun hasValidPermission(uriString: String): Boolean
 }

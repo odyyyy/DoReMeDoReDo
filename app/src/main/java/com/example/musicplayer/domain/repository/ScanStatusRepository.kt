@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.Flow
  */
 interface ScanStatusRepository {
 
+    /** Invalidate before publishing Room changes so interrupted commits are retried. */
+    suspend fun invalidate()
+
     /**
      * The last completed scan, or `null` when no folder has been fully
      * indexed yet (or the stored marker is unreadable).

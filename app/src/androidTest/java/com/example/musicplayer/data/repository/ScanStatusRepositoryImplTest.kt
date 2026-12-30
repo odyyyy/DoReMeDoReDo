@@ -50,6 +50,15 @@ class ScanStatusRepositoryImplTest {
     }
 
     @Test
+    fun interruptedPublicationCannotReusePreviousMarker() = runBlocking {
+        val repository = ScanStatusRepositoryImpl(openStore())
+        repository.markCompleted(FOLDER, COMPLETED_AT)
+        repository.invalidate()
+        closeStore()
+        assertNull(ScanStatusRepositoryImpl(openStore()).lastCompletedScan.first())
+    }
+
+    @Test
     fun marker_survivesProcessDeath() = runBlocking {
         val repository = ScanStatusRepositoryImpl(openStore())
         assertNull(repository.lastCompletedScan.first())

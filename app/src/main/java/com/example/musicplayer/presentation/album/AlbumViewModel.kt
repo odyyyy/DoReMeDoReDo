@@ -27,7 +27,7 @@ class AlbumViewModel @Inject constructor(
     val playbackHighlight: StateFlow<PlaybackHighlight?> = playerController.state
         .map { playback ->
             playback.currentTrack?.let { track ->
-                PlaybackHighlight(trackUri = track.uri, isPlaying = playback.isPlaying)
+                PlaybackHighlight(trackUri = track.mediaId, isPlaying = playback.isPlaying)
             }
         }
         .distinctUntilChanged()
@@ -35,7 +35,7 @@ class AlbumViewModel @Inject constructor(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = playerController.state.value.let { playback ->
-                playback.currentTrack?.let { PlaybackHighlight(it.uri, playback.isPlaying) }
+                playback.currentTrack?.let { PlaybackHighlight(it.mediaId, playback.isPlaying) }
             },
         )
 

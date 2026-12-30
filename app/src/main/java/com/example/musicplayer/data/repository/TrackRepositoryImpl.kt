@@ -53,6 +53,9 @@ class TrackRepositoryImpl @Inject constructor(
     override suspend fun hasTracksWithoutArtworkScan(): Boolean =
         trackDao.countWithoutArtworkScan() > 0
 
+    override suspend fun applyScan(rows: List<TrackEntity>, removed: List<String>) =
+        trackDao.applyScan(rows, removed)
+
     override suspend fun upsertAll(tracks: List<TrackEntity>) {
         if (tracks.isNotEmpty()) {
             trackDao.upsertAll(tracks)
@@ -61,7 +64,7 @@ class TrackRepositoryImpl @Inject constructor(
 
     override suspend fun deleteByUris(uris: List<String>) {
         if (uris.isNotEmpty()) {
-            trackDao.deleteByUris(uris)
+            for (batch in uris.chunked(900)) trackDao.deleteByUris(batch)
         }
     }
 

@@ -3,6 +3,7 @@ package com.example.musicplayer.data.database
 import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import com.example.musicplayer.domain.model.TrackArtwork
 import kotlinx.coroutines.flow.Flow
@@ -114,8 +115,14 @@ interface TrackDao {
     suspend fun countWithoutArtworkScan(): Int
 
     /**
-     * Inserts new tracks and updates existing rows that share a URI.
+     * Reconciles a complete scan atomically, staying below legacy SQLite bind limits.
      */
+    @Transaction
+    suspend fun applyScan(rows: List<TrackEntity>, removed: List<String>) {
+        if (rows.isNotEmpty()) upsertAll(rows)
+        for (batch in removed.chunked(900)) deleteByUris(batch)
+    }
+
     @Upsert
     suspend fun upsertAll(tracks: List<TrackEntity>)
 

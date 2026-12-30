@@ -1,7 +1,9 @@
 package com.example.musicplayer.presentation.library
 
 import android.net.Uri
+import androidx.core.os.trace
 import android.util.Log
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.musicplayer.core.messages.UserMessageBus
@@ -40,6 +42,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -69,7 +72,13 @@ class LibraryViewModel @Inject constructor(
 
     fun setVolumeNormalizationEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            settingsRepository.setVolumeNormalizationEnabled(enabled)
+            try {
+                settingsRepository.setVolumeNormalizationEnabled(enabled)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                userMessages.showError("Couldn't save the audio setting")
+            }
         }
     }
 
@@ -82,33 +91,18 @@ class LibraryViewModel @Inject constructor(
 
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    /**
-     * Single shared subscription to the indexed library.
-     *
-     * Both the Tracks state and the Albums state are derived from this stream, so
-     * one library change costs one Room query and one entity-to-domain mapping
-     * instead of one per screen. `WhileSubscribed` keeps the query alive only
-     * while a screen actually collects one of the derived states, and the replay
-     * cache hands the current library to a screen that subscribes later (for
-     * example when the user switches to the Albums tab).
-     */
-    private val library = getTracksUseCase()
-        .map { TrackLibrary(it) }
-        .flowOn(Dispatchers.Default)
-        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
-
-    // Start grouping only when the grid or a direct album destination first needs it.
-    internal val albumIndex = library
-        .map { AlbumIndex(it, getAlbumsUseCase.details(it.tracks)) }
-        .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Lazily, null)
-
+    // Each published root owns its Room subscription and all derived projections.
+    private var publishedRoot: String? = null
+    private val snapshot = MutableStateFlow<TrackLibrary?>(null)
+    private val _albumIndex = MutableStateFlow<AlbumIndex?>(null)
+    internal val albumIndex = _albumIndex.asStateFlow()
+    private val _albumsUiState = MutableStateFlow<AlbumsUiState>(AlbumsUiState.Loading)
+    val albumsUiState = _albumsUiState.asStateFlow()
     private val _tracksUiState = MutableStateFlow<TracksUiState>(TracksUiState.Loading)
+    val tracksUiState = _tracksUiState.asStateFlow()
 
-    val tracksUiState: StateFlow<TracksUiState> = _tracksUiState.asStateFlow()
-
-    @OptIn(FlowPreview::class) // debounce() is still marked preview.
-    val albumsUiState: StateFlow<AlbumsUiState> = combine(
+    @OptIn(FlowPreview::class)
+    private fun albumStates() = combine(
         albumIndex.filterNotNull().map { it.albums },
         // Same debounce as the track list: a keystroke must not re-filter and
         // re-emit the whole album grid. A blank query bypasses the debounce so
@@ -135,11 +129,6 @@ class LibraryViewModel @Inject constructor(
         // Search filtering and the album projection are O(n); keep them off the
         // main thread so a large library does not jank while typing.
         .flowOn(Dispatchers.Default)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = AlbumsUiState.Loading,
-        )
 
     /**
      * Current track + play/pause state for the row highlight. Derived without
@@ -148,7 +137,7 @@ class LibraryViewModel @Inject constructor(
     val playbackHighlight: StateFlow<PlaybackHighlight?> = playerController.state
         .map { playback ->
             playback.currentTrack?.let { track ->
-                PlaybackHighlight(trackUri = track.uri, isPlaying = playback.isPlaying)
+                PlaybackHighlight(trackUri = track.mediaId, isPlaying = playback.isPlaying)
             }
         }
         .distinctUntilChanged()
@@ -197,13 +186,13 @@ class LibraryViewModel @Inject constructor(
 
     init {
         observeLibrary()
-        observeTracks()
     }
 
     /** Whether the selected folder currently exists and is readable. */
     private sealed interface FolderAvailability {
         data object None : FolderAvailability
         data class Revoked(val folder: SelectedFolder) : FolderAvailability
+        data class Unavailable(val folder: SelectedFolder) : FolderAvailability
         data class Available(val folder: SelectedFolder) : FolderAvailability
     }
 
@@ -218,6 +207,14 @@ class LibraryViewModel @Inject constructor(
             }.collectLatest { (availability, scanState, completedScan) ->
                 val availableUri = (availability as? FolderAvailability.Available)?.folder?.uri
                 if (availableUri != scanFolderUri) scanJob?.cancel()
+                if (availableUri != publishedRoot && publishedRoot != null) publishRoot(null)
+                // Completed is emitted only after the durable marker write. Its flow
+                // can arrive before DataStore's observer catches up.
+                val indexedUri = (scanState as? ScanState.Completed)?.folderUri ?: completedScan?.folderUri
+                if (availableUri != null && indexedUri == availableUri && publishedRoot != availableUri) {
+                    publishRoot(availableUri)
+                    viewModelScope.launch { folderRepository.releaseUnused() }
+                }
                 when (availability) {
                     // Revoked folders keep their indexed records: only the
                     // recovery UI changes, nothing is deleted from Room.
@@ -227,6 +224,14 @@ class LibraryViewModel @Inject constructor(
                         folderUri = availability.folder.uri,
                         displayName = availability.folder.displayName,
                     )
+
+                    is FolderAvailability.Unavailable -> {
+                        val folder = availability.folder
+                        _uiState.value = LibraryUiState.Ready(
+                            folder,
+                            ScanState.Failed(folder.uri, "Folder unavailable. Reconnect storage and retry."),
+                        )
+                    }
 
                     is FolderAvailability.Available ->
                         render(availability.folder, scanState, completedScan)
@@ -240,22 +245,56 @@ class LibraryViewModel @Inject constructor(
      * off the main thread. Restartable: a failed stream is replaced wholesale
      * when the user retries.
      */
-    private fun observeTracks() {
+    private fun publishRoot(root: String?) {
         tracksJob?.cancel()
+        publishedRoot = root
+        snapshot.value = null
         _tracksUiState.value = TracksUiState.Loading
+        _albumIndex.value = null
+        _albumsUiState.value = AlbumsUiState.Loading
+        if (root == null) return
+
         tracksJob = viewModelScope.launch {
-            buildLibraryTracksUiState(
-                library = library,
-                searchQuery = _searchQuery,
-                sortSelection = _sortSelection,
-            ).collect { state ->
-                _tracksUiState.value = state
+            try {
+                // A failed Room producer cancels its own projections and can be restarted.
+                coroutineScope {
+                    val library = getTracksUseCase().map { trace("Library.snapshot") { TrackLibrary(it) } }
+                        .flowOn(Dispatchers.Default)
+                        .shareIn(this, SharingStarted.Eagerly, replay = 1)
+                    launch { library.collect { snapshot.value = it } }
+                    launch {
+                        buildLibraryTracksUiState(library, _searchQuery, _sortSelection)
+                            .collect { trace("Library.tracksReady") { _tracksUiState.value = it } }
+                    }
+                    launch {
+                        combine(_albumIndex.subscriptionCount, _albumsUiState.subscriptionCount) { a, b ->
+                            a + b > 0
+                        }.first { it }
+                        library.map {
+                            trace("Library.albumIndex") { AlbumIndex(it, getAlbumsUseCase.details(it.tracks)) }
+                        }
+                            .flowOn(Dispatchers.Default)
+                            .collect { _albumIndex.value = it }
+                    }
+                    launch {
+                        _albumsUiState.subscriptionCount.map { it > 0 }.distinctUntilChanged()
+                            .collectLatest { visible ->
+                                if (visible) albumStates().collect { trace("Library.albumsReady") { _albumsUiState.value = it } }
+                            }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _tracksUiState.value = TracksUiState.Error("Could not read the music library.")
+                _albumsUiState.value = AlbumsUiState.Error("Could not read the music library.")
+                _albumIndex.value = AlbumIndex(TrackLibrary(emptyList()), emptyList())
             }
         }
     }
 
     fun onSearchQueryChange(query: String) {
-        _searchQuery.value = query
+        trace("Library.searchInput") { _searchQuery.value = query }
     }
 
     fun onSortChange(sort: TrackSort) {
@@ -314,7 +353,7 @@ class LibraryViewModel @Inject constructor(
 
     /** Restarts the library observation after [TracksUiState.Error]. */
     fun retryTracks() {
-        observeTracks()
+        publishRoot(publishedRoot)
     }
 
     private fun selectedFolderAvailability(): Flow<FolderAvailability> =
@@ -326,7 +365,8 @@ class LibraryViewModel @Inject constructor(
                     // the folder, and exposed its result. Repeating it here used
                     // to mean two more content-provider queries per launch, on
                     // the path that gates the whole library screen.
-                    !folder.isAccessPersisted -> FolderAvailability.Revoked(folder)
+                    !folder.canRead && folder.isAccessPersisted -> FolderAvailability.Unavailable(folder)
+                    !folder.canRead -> FolderAvailability.Revoked(folder)
 
                     else -> FolderAvailability.Available(folder)
                 }
@@ -367,10 +407,18 @@ class LibraryViewModel @Inject constructor(
             // affected tracks, instead of showing placeholders until the user
             // finds Rescan.
             if (!artworkRepairChecked) {
-                tracksUiState.first { it is TracksUiState.Ready }
+                val state = tracksUiState.first { it !is TracksUiState.Loading }
+                if (state !is TracksUiState.Ready) return
                 // The replayed library includes tracks hidden by the current search.
                 // Reuse it instead of querying both artwork columns again on startup.
-                val missing = scanMusicFolderUseCase.hasMissingArtwork(library.first().tracks)
+                val missing = try {
+                    scanMusicFolderUseCase.hasMissingArtwork(snapshot.filterNotNull().first().tracks)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    userMessages.showError("Couldn't check album artwork")
+                    return
+                }
                 artworkRepairChecked = true
                 if (missing) startScan(folder)
             }
@@ -411,7 +459,7 @@ class LibraryViewModel @Inject constructor(
         if (scanFolderUri == folder.uri && scanJob?.isActive == true) return
         scanFolderUri = folder.uri
         scanJob = viewModelScope.launch {
-            when (val outcome = scanMusicFolderUseCase(Uri.parse(folder.uri))) {
+            when (val outcome = scanMusicFolderUseCase(folder.uri.toUri())) {
                 is ScanOutcome.Executed -> {
                     // A completed scan may have added, replaced, or removed
                     // covers. The queue's media items copied the old artwork
@@ -419,6 +467,9 @@ class LibraryViewModel @Inject constructor(
                     // artwork overlay now. Failed scans leave the indexed
                     // library untouched and therefore need no refresh.
                     if (outcome.state is ScanState.Completed) {
+                        if (_tracksUiState.value is TracksUiState.Error && publishedRoot == folder.uri) {
+                            publishRoot(folder.uri)
+                        }
                         queueArtworkRefresh?.cancel()
                         queueArtworkRefresh = viewModelScope.launch { refreshQueueArtwork() }
                     } else if (outcome.state is ScanState.Failed) {
@@ -462,7 +513,7 @@ class LibraryViewModel @Inject constructor(
     /**
      * Re-reads the freshly indexed artwork and hands it to the player.
      *
-     * This is a one-shot read instead of [library] on purpose: the shared
+     * This is a one-shot read independent of [snapshot]. The shared
      * observation has a replay cache that may still hold pre-scan rows. Only an
      * active queue needs updating, so an idle player does no work at all.
      */
@@ -478,7 +529,7 @@ class LibraryViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w("LibraryViewModel", "Could not refresh queue artwork", e)
+                Log.w("LibraryViewModel", "Could not refresh queue artwork")
                 return
             }
             // Re-read for the new queue if it changed while Room was queried.
@@ -489,30 +540,40 @@ class LibraryViewModel @Inject constructor(
     fun onFolderSelected(uri: Uri) {
         viewModelScope.launch {
             _uiState.value = LibraryUiState.Loading
-            val success = setSelectedFolderUseCase(uri)
-            if (success) {
-                userMessages.showSuccess("Music folder updated")
-            } else {
-                userMessages.showError("Couldn't access the selected folder")
-                _uiState.value = LibraryUiState.FolderAccessRevoked(
-                    folderUri = uri.toString(),
-                    displayName = uri.lastPathSegment ?: "Selected Folder",
-                )
+            try {
+                val readable = setSelectedFolderUseCase(uri)
+                when {
+                    !readable -> userMessages.showError("Couldn't access the selected folder")
+                    !withContext(Dispatchers.IO) { folderRepository.hasValidPermission(uri.toString()) } ->
+                        userMessages.showError("Temporary access only. Select the folder again after restart.")
+                    else -> userMessages.showSuccess("Music folder updated")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                userMessages.showError("Couldn't save the music folder")
+                folderRepository.refreshSelectedFolderAccess()
             }
-            // On success the folder flow re-emits and starts the first scan.
         }
     }
 
     /** Manual Rescan action: starts a fresh scan of the selected folder. */
     fun rescanCurrentFolder() {
         val folder = (_uiState.value as? LibraryUiState.Ready)?.folder ?: return
-        startScan(folder, announceResult = true)
+        if (folder.canRead) startScan(folder, announceResult = true)
+        else folderRepository.refreshSelectedFolderAccess()
     }
 
     fun onClearFolder() {
         viewModelScope.launch {
-            setSelectedFolderUseCase.clearFolder()
-            _uiState.value = LibraryUiState.NoFolderSelected
+            try {
+                setSelectedFolderUseCase.clearFolder()
+                _uiState.value = LibraryUiState.NoFolderSelected
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                userMessages.showError("Couldn't clear the music folder")
+            }
         }
     }
 

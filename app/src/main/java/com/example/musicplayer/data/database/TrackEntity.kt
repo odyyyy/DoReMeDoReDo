@@ -91,6 +91,7 @@ data class TrackEntity(
     val dateAdded: Long,
     @ColumnInfo(defaultValue = "0")
     val artworkFileLastModified: Long = 0,
+    val sidecarFingerprint: String? = null,
 )
 
 /**

@@ -56,26 +56,39 @@ class SetSelectedFolderUseCaseTest {
             settings.isVolumeNormalizationEnabled.collect { gainUpdates.send(it) }
         }
         try {
+            val started = android.os.SystemClock.elapsedRealtime()
+            fun mark(stage: String) {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                android.util.Log.i("FolderAccessTest", "$stage at ${elapsed}ms")
+            }
             withTimeout(5_000) {
+                mark("start")
                 repository.setSelectedFolder(uri, "Music")
+                mark("selected")
                 folders.start()
                 gain.start()
                 folderUpdates.receive()
                 assertTrue(gainUpdates.receive())
+                mark("initial emissions")
                 val beforeWrites = calls.get()
                 repeat(3) { settings.setLastPlaybackState(LastPlaybackState("track", it.toLong())) }
+                mark("position writes")
                 assertEquals(null, withTimeoutOrNull(300) { folderUpdates.receive() })
                 assertEquals(null, gainUpdates.tryReceive().getOrNull())
                 assertEquals(beforeWrites, calls.get())
 
+                mark("quiet window complete")
                 repository.refreshSelectedFolderAccess()
                 folderUpdates.receive()
                 assertTrue(calls.get() > beforeWrites)
+                mark("access refreshed")
 
                 repository.setSelectedFolder(uri, "Music")
                 folderUpdates.receive()
+                mark("folder reselected")
                 settings.setVolumeNormalizationEnabled(false)
                 assertFalse(gainUpdates.receive())
+                mark("gain received")
             }
         } finally {
             folders.cancelAndJoin()
@@ -114,6 +127,10 @@ class SetSelectedFolderUseCaseTest {
             assertEquals(uri.toString(), saved.uri)
             assertEquals("Music", saved.displayName)
             assertFalse(saved.isAccessPersisted)
+            assertFalse(saved.canRead)
+            val inaccessible = Uri.parse("content://test.documents/tree/Other")
+            assertFalse(withContext(Dispatchers.Main) { select(inaccessible) })
+            assertEquals(saved, repository.selectedFolder.first())
         } finally {
             job.cancelAndJoin()
             file.delete()

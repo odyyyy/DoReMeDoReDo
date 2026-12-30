@@ -40,6 +40,23 @@ class TrackDaoTest {
     }
 
     @Test
+    fun scanRollsBackOnSecondDeleteBatchAndCanRetry() = runBlocking {
+        val old = (1..1000).map { sampleTrack(uri = "content://music/$it") }
+        val fresh = sampleTrack(uri = "content://music/new")
+        dao.upsertAll(old)
+        val db = database.openHelper.writableDatabase
+        db.execSQL("CREATE TRIGGER stop_delete BEFORE DELETE ON tracks " +
+            "WHEN OLD.uri = 'content://music/1000' BEGIN SELECT RAISE(ABORT, 'stop'); END")
+        val removed = old.map { it.uri }
+        assertTrue(runCatching { dao.applyScan(listOf(fresh), removed) }.isFailure)
+        assertEquals(1000, dao.count())
+        assertNull(dao.getByUri(fresh.uri))
+        db.execSQL("DROP TRIGGER stop_delete")
+        dao.applyScan(listOf(fresh), removed)
+        assertEquals(listOf(fresh), dao.getAll())
+    }
+
+    @Test
     fun upsertAndObserve_roundTripsAllFields() = runBlocking {
         val track = sampleTrack(uri = "content://music/track-1")
 

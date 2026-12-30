@@ -41,6 +41,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -208,7 +211,7 @@ fun QueueScreen(
                 queue = queue,
                 listState = listState,
                 isPlaying = isPlaying,
-                canReorder = !shuffleModeEnabled,
+                canReorder = !shuffleModeEnabled && queue.size > 1,
                 onSelect = onSelect,
                 onMove = onMove,
                 onRemove = onRemove,
@@ -291,7 +294,7 @@ internal fun QueueList(
     isPlaying: Boolean,
     canReorder: Boolean,
     onSelect: (Int) -> Unit,
-    onMove: (Int, Int) -> Unit,
+    onMove: (Int, Int, List<PlaybackTrack>) -> Unit,
     onRemove: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -303,7 +306,7 @@ internal fun QueueList(
     // makes the drop free of a flick back to the old order.
     var dragFrom by remember { mutableIntStateOf(-1) }
     var dragTo by remember { mutableIntStateOf(-1) }
-    var dragItems by remember { mutableStateOf<List<PlaybackTrack>?>(null) }
+    var dragItems by remember { mutableStateOf<List<PlaybackTrack>?>(null, androidx.compose.runtime.referentialEqualityPolicy()) }
     var settling by remember { mutableStateOf(false) }
 
     // Written by the gesture and read only inside `graphicsLayer` lambdas, so a
@@ -383,9 +386,25 @@ internal fun QueueList(
                 // row and re-compose the whole list.
                 isPlaying = isCurrent && isPlaying,
                 isDragging = isDragged,
+                canReorder = canReorder,
                 onSelect = handleSelect,
                 onRemove = handleRemove,
                 modifier = Modifier
+                    .semantics {
+                        if (canReorder) {
+                            fun move(to: Int): Boolean {
+                                if (items !== currentItems) return false
+                                onMove(index, to, items)
+                                return true
+                            }
+                            customActions = buildList {
+                                if (index > 0) add(CustomAccessibilityAction("Move up") { move(index - 1) })
+                                if (index < items.lastIndex) {
+                                    add(CustomAccessibilityAction("Move down") { move(index + 1) })
+                                }
+                            }
+                        }
+                    }
                     .pointerInput(items.size, index, canReorder, rowPitchPx) {
                         if (!canReorder) return@pointerInput
                         detectDragGesturesAfterLongPress(
@@ -413,14 +432,16 @@ internal fun QueueList(
                                 val from = dragFrom
                                 val to = dragTo
                                 val count = currentItems.size
-                                if (from in 0 until count && to in 0 until count && to != from) {
+                                if (dragItems === currentItems && from in 0 until count &&
+                                    to in 0 until count && to != from
+                                ) {
                                     // Park the dragged row exactly on the slot it
                                     // was dropped over and keep the whole
                                     // arrangement until the player reports the
                                     // move, so nothing snaps back in between.
                                     dragOffsetY = (to - from) * rowPitchPx
                                     settling = true
-                                    onMove(from, to)
+                                    onMove(from, to, currentItems)
                                 } else {
                                     resetDrag()
                                 }
@@ -441,6 +462,7 @@ private fun QueueRow(
     isCurrent: Boolean,
     isPlaying: Boolean,
     isDragging: Boolean,
+    canReorder: Boolean,
     onSelect: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
@@ -461,14 +483,16 @@ private fun QueueRow(
             .padding(start = 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.DragHandle,
-            contentDescription = "Reorder handle",
-            tint = style.dragHandleColor,
-            modifier = Modifier.size(20.dp),
-        )
+        if (canReorder) {
+            Icon(
+                imageVector = Icons.Rounded.DragHandle,
+                contentDescription = null,
+                tint = style.dragHandleColor,
+                modifier = Modifier.size(20.dp),
+            )
 
-        Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+        }
 
         val format = remember(item.uri, item.title) {
             extractAudioFormat(item.uri, item.title)

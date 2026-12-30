@@ -16,6 +16,8 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.core.os.trace
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.musicplayer.domain.model.Track
@@ -265,10 +267,17 @@ private fun TrackList(
     // Resolved once for the whole list: every row would otherwise read the
     // colour scheme and typography from composition locals on its own.
     val rowStyle = rememberTrackRowStyle()
+    val firstDraw = remember(state) { java.util.concurrent.atomic.AtomicBoolean(true) }
 
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().drawWithContent {
+            if (firstDraw.getAndSet(false)) {
+                trace("Library.firstRowsDraw") { drawContent() }
+            } else {
+                drawContent()
+            }
+        },
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         // Key lookups include offscreen neighbours. Format only composed rows.

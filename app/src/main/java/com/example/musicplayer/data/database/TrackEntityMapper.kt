@@ -53,4 +53,5 @@ fun DiscoveredAudioFile.toTrackEntity(
     lastModified = lastModified,
     dateAdded = dateAdded,
     artworkFileLastModified = artworkFileLastModified,
+    sidecarFingerprint = sidecarFingerprint,
 )

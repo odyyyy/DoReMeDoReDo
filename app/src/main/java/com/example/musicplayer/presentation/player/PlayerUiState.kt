@@ -49,6 +49,7 @@ data class PlayerUiState(
     val albumId: String? = null,
     /** Full-resolution cover used by Now Playing, or `null` when unavailable. */
     val fullArtworkUri: String? = null,
+    val occurrence: Long = 0L,
 ) {
     /**
      * Key of the album this track belongs to, resolved the same way the album
@@ -70,7 +71,8 @@ internal const val UNKNOWN_TRACK_TITLE = "Unknown Track"
 fun PlaybackState.toPlayerUiState(): PlayerUiState? {
     val track = currentTrack ?: return null
     return PlayerUiState(
-        trackUri = track.uri,
+        trackUri = track.mediaId,
+        occurrence = occurrence,
         title = track.title.ifBlank { UNKNOWN_TRACK_TITLE },
         artist = track.artist?.takeIf { it.isNotBlank() },
         album = track.album?.takeIf { it.isNotBlank() },

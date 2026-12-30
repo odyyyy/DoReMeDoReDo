@@ -145,6 +145,23 @@ class AppDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migrate8To9_retainsCueOffsetAndAllowsFingerprintBackfill() {
+        helper.createDatabase(TEST_DB, 8).use { db ->
+            db.execSQL(
+                """INSERT INTO tracks (uri, title, artist, album, durationMs, folderUri,
+                   fileSize, lastModified, dateAdded, cueStartOffsetMs)
+                   VALUES ('cue', 'title', 'artist', 'album', 3000, 'folder', 10, 20, 30, 42)""",
+            )
+        }
+        val db = helper.runMigrationsAndValidate(TEST_DB, 9, true)
+        db.query("SELECT cueStartOffsetMs, sidecarFingerprint FROM tracks WHERE uri = 'cue'").use {
+            assertTrue(it.moveToFirst())
+            assertEquals(42L, it.getLong(0))
+            assertTrue(it.isNull(1))
+        }
+    }
+
     private companion object {
         const val TEST_DB = "migration-test.db"
     }

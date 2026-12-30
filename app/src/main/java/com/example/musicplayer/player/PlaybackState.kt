@@ -39,6 +39,7 @@ data class PlaybackState(
     val repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.OFF,
     val hasEnded: Boolean = false,
     val queue: PlaybackQueue = PlaybackQueue(),
+    val occurrence: Long = 0L,
     val playbackError: String? = null,
 )
 

@@ -44,10 +44,12 @@ data class DiscoveredAudioFile(
     val parentFolderUri: Uri,
     val artworkFileUri: Uri? = null,
     val artworkFileLastModified: Long = 0,
+    val sidecarFingerprint: String? = null,
     val cueTrackNumber: Int? = null,
     val cueDiscNumber: Int? = null,
     val cueTitle: String? = null,
     val cueAlbum: String? = null,
     val cueArtist: String? = null,
     val cueStartOffsetMs: Long = 0,
+    val artworkReadFailed: Boolean = false,
 )

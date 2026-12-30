@@ -2,6 +2,7 @@ package com.example.musicplayer.data.artwork
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +48,14 @@ class FileArtworkStore @Inject constructor(
     override suspend fun isStored(artworkUri: String): Boolean =
         withContext(ioDispatcher) { isStoredBlocking(artworkUri) }
 
+    override suspend fun storedReferences(uris: Set<String>): Set<String> = withContext(ioDispatcher) {
+        if (uris.isEmpty()) return@withContext emptySet()
+        val names = directory.list()?.toHashSet()
+        uris.filterTo(HashSet()) { uri ->
+            if (names == null) isStoredBlocking(uri) else fileNameOf(uri) in names
+        }
+    }
+
     override suspend fun hasMissing(uris: Collection<String>): Boolean = withContext(ioDispatcher) {
         if (uris.isEmpty()) return@withContext false
         // This private flat directory contains only artwork and temporary files.
@@ -75,15 +84,11 @@ class FileArtworkStore @Inject constructor(
         return try {
             directory.mkdirs()
             val partial = File.createTempFile(TEMP_PREFIX, TEMP_SUFFIX, directory)
-            partial.writeBytes(artworkBytes)
-            if (partial.renameTo(file)) {
-                file.toUriString()
-            } else {
-                // The destination appeared concurrently (another track of the same
-                // album was scanned first): the existing file is identical, so it
-                // is a valid result.
-                partial.delete()
-                if (file.isFile) file.toUriString() else null
+            try {
+                partial.writeBytes(artworkBytes)
+                if (partial.renameTo(file) || file.isFile) file.toUriString() else null
+            } finally {
+                if (partial.exists()) partial.delete()
             }
         } catch (_: Exception) {
             // Out of space or an unwritable directory: artwork is optional.
@@ -147,7 +152,7 @@ class FileArtworkStore @Inject constructor(
          * "still in use" (or delete one).
          */
         internal fun fileNameOf(artworkUri: String): String? {
-            val parsed = runCatching { Uri.parse(artworkUri) }.getOrNull() ?: return null
+            val parsed = runCatching { artworkUri.toUri() }.getOrNull() ?: return null
             if (parsed.scheme != SCHEME_FILE) return null
             return parsed.lastPathSegment?.takeIf { it.isNotBlank() }
         }

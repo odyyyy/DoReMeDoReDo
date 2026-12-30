@@ -136,8 +136,8 @@ internal fun buildLibraryTracksUiState(
     }
     return state
         .flowOn(dispatcher)
-        .catch { throwable ->
-            emit(TracksUiState.Error(throwable.message ?: "Unknown error while loading tracks"))
+        .catch {
+            emit(TracksUiState.Error("Could not load the library. Retry the request."))
         }
 }
 

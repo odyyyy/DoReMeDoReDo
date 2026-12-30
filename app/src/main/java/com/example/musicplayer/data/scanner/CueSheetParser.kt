@@ -1,5 +1,7 @@
 package com.example.musicplayer.data.scanner
 
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.Locale
 
 /**
@@ -50,11 +52,22 @@ data class CueSheet(
  */
 object CueSheetParser {
 
-    /**
-     * Parses [text]. Malformed lines are ignored instead of failing the whole
-     * sheet, because a partially readable cue still provides useful order.
-     */
-    fun parse(text: String): CueSheet {
+    internal const val MAX_BYTES = 512 * 1024
+
+    internal fun readBytes(stream: InputStream, checkpoint: () -> Unit): ByteArray {
+        val output = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        while (true) {
+            checkpoint()
+            val read = stream.read(chunk, 0, minOf(chunk.size, MAX_BYTES + 1 - output.size()))
+            if (read < 0) return output.toByteArray()
+            require(read > 0 && output.size() + read <= MAX_BYTES)
+            output.write(chunk, 0, read)
+        }
+    }
+
+    /** Index publication requires a complete sheet. Standalone tag parsing stays tolerant. */
+    fun parse(text: String, strict: Boolean = false): CueSheet {
         val files = mutableListOf<MutableCueFile>()
         var currentFile: MutableCueFile? = null
         var currentTrack: MutableCueTrack? = null
@@ -66,12 +79,15 @@ object CueSheetParser {
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) continue
 
-            val keyword = line.substringBefore(' ').uppercase(Locale.ROOT)
-            val rest = line.substringAfter(' ', "").trim()
+            val fields = line.split(WHITESPACE, limit = 2)
+            val keyword = fields.first().uppercase(Locale.ROOT)
+            val rest = fields.getOrNull(1).orEmpty()
 
             when (keyword) {
                 "FILE" -> {
-                    val fileName = parseValue(rest) ?: continue
+                    val fileName = parseValue(rest)
+                    if (strict) require(!fileName.isNullOrBlank())
+                    if (fileName == null) continue
                     val file = MutableCueFile(fileName.trim())
                     files += file
                     currentFile = file
@@ -79,10 +95,10 @@ object CueSheetParser {
                 }
 
                 "TRACK" -> {
+                    val number = rest.takeWhile { !it.isWhitespace() }.toIntOrNull()?.takeIf { it > 0 }
+                    if (strict) require(currentFile != null && number != null)
                     val file = currentFile ?: continue
-                    val number = rest.substringBefore(' ').toIntOrNull()
-                        ?.takeIf { it > 0 } ?: continue
-                    val track = MutableCueTrack(number)
+                    val track = MutableCueTrack(number ?: continue)
                     file.tracks += track
                     currentTrack = track
                 }
@@ -113,9 +129,24 @@ object CueSheetParser {
                     if (parts.size == 2 && currentTrack != null) {
                         val indexNumber = parts[0].uppercase(Locale.ROOT)
                         if (indexNumber == "01") {
-                            currentTrack.startOffsetMs = parseTimestampMs(parts[1])
+                            if (strict) require(currentTrack.startOffsetMs == null)
+                            currentTrack.startOffsetMs = timestampOrNull(parts[1])
                         }
                     }
+                }
+            }
+        }
+
+        if (strict) {
+            require(files.isNotEmpty())
+            for (file in files) {
+                val numbers = HashSet<Int>()
+                var previous = -1L
+                require(file.tracks.isNotEmpty())
+                for (track in file.tracks) {
+                    val offset = requireNotNull(track.startOffsetMs)
+                    require(numbers.add(track.number) && offset > previous)
+                    previous = offset
                 }
             }
         }
@@ -125,8 +156,8 @@ object CueSheetParser {
                 CueFile(
                     fileName = file.fileName,
                     tracks = file.tracks.map { track ->
-                CueTrack(track.number, track.title, track.startOffsetMs)
-            },
+                        CueTrack(track.number, track.title, track.startOffsetMs ?: 0L)
+                    },
                 )
             },
             albumTitle = albumTitle,
@@ -170,13 +201,15 @@ object CueSheetParser {
      * Parses a cue timestamp `MM:SS:FF` (frames are 1/75 of a second) into
      * milliseconds. Returns `0` when the value is missing or malformed.
      */
-    fun parseTimestampMs(timestamp: String): Long {
+    fun parseTimestampMs(timestamp: String): Long = timestampOrNull(timestamp) ?: 0L
+
+    private fun timestampOrNull(timestamp: String): Long? {
         val parts = timestamp.split(":")
-        if (parts.size != 3) return 0
-        val minutes = parts[0].toIntOrNull() ?: 0
-        val seconds = parts[1].toIntOrNull() ?: 0
-        val frames = parts[2].toIntOrNull() ?: 0
-        return ((minutes.toLong() * 60 + seconds) * 1000) + (frames * 1000 / 75)
+        if (parts.size != 3) return null
+        val minutes = parts[0].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+        val seconds = parts[1].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+        val frames = parts[2].toIntOrNull()?.takeIf { it in 0..74 } ?: return null
+        return (minutes.toLong() * 60 + seconds) * 1000 + frames * 1000 / 75
     }
 
     private class MutableCueFile(val fileName: String) {
@@ -185,6 +218,6 @@ object CueSheetParser {
 
     private class MutableCueTrack(val number: Int) {
         var title: String? = null
-        var startOffsetMs: Long = 0
+        var startOffsetMs: Long? = null
     }
 }

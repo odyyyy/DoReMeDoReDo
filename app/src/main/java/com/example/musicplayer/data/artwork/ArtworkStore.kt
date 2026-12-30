@@ -34,6 +34,9 @@ interface ArtworkStore {
      */
     suspend fun isStored(artworkUri: String): Boolean
 
+    suspend fun storedReferences(uris: Set<String>): Set<String> =
+        uris.filterTo(HashSet()) { isStored(it) }
+
     /** Checks a snapshot of references in one batch when the store supports it. */
     suspend fun hasMissing(uris: Collection<String>): Boolean = uris.any { !isStored(it) }
 

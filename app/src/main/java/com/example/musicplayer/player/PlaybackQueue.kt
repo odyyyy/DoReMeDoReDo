@@ -1,5 +1,7 @@
 package com.example.musicplayer.player
 
+import com.example.musicplayer.domain.model.TrackArtwork
+
 /**
  * Immutable snapshot of the player's queue.
  *
@@ -51,6 +53,24 @@ data class PlaybackQueue(
      */
     fun withCurrentIndex(index: Int): PlaybackQueue =
         if (currentIndex == index) this else copy(currentIndex = index)
+
+    internal fun withArtwork(byId: Map<String, TrackArtwork>): PlaybackQueue {
+        var changed: MutableList<PlaybackTrack>? = null
+        items.forEachIndexed { index, item ->
+            val art = byId[item.mediaId] ?: return@forEachIndexed
+            if (item.artworkUri != art.artworkUri || item.fullArtworkUri != art.fullArtworkUri) {
+                val rows = changed ?: items.toMutableList().also { changed = it }
+                rows[index] = item.copy(artworkUri = art.artworkUri, fullArtworkUri = art.fullArtworkUri)
+            }
+        }
+        return changed?.let { copy(items = it) } ?: this
+    }
+
+    internal fun inPlaylistOrder(current: Int): PlaybackQueue {
+        val rows = items.toMutableList()
+        playlistIndices.forEachIndexed { display, slot -> rows[slot] = items[display] }
+        return PlaybackQueue(rows, current)
+    }
 
     /** Reorder the existing projections by playlist slot, including duplicate tracks. */
     internal fun inShuffleOrder(order: IntArray, current: Int): PlaybackQueue {

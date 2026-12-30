@@ -15,7 +15,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
-import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -73,12 +73,6 @@ class MusicScanner @Inject constructor(
         )
 
         /**
-         * Upper bound for a cue sheet read. Sheets are a few kilobytes; the
-         * limit only protects the scan from a provider returning a huge file.
-         */
-        private const val MAX_CUE_BYTES = 512 * 1024
-
-        /**
          * Chooses the cover image of one folder from its file names.
          *
          * A single image in the folder is always treated as the cover. When
@@ -119,7 +113,7 @@ class MusicScanner @Inject constructor(
             return@withContext ScanResult.Failure(
                 folderUri = folderUri,
                 error = e,
-                message = "Failed to access folder tree: ${e.localizedMessage ?: e.message}"
+                message = "Could not open the folder. Select it again."
             )
         }
 
@@ -160,30 +154,40 @@ class MusicScanner @Inject constructor(
     ): ScanResult {
         val startTime = System.currentTimeMillis()
         val discoveredFiles = mutableListOf<DiscoveredAudioFile>()
-        val warnings = mutableListOf<String>()
+        val warnings = emptyList<String>()
         var totalFilesScanned = 0
 
         fun traverse(dirUri: Uri, currentDepth: Int) {
             checkpoint()
             if (currentDepth > MAX_DIRECTORY_DEPTH) {
-                throw IOException("Exceeded maximum directory depth in folder '${dirUri.lastPathSegment}'")
+                throw DepthLimitException()
             }
             val entries = try {
                 listChildren(folderUri, dirUri, checkpoint, query)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                throw IOException("Failed to list contents in folder '${dirUri.lastPathSegment}'", e)
+                throw IOException("Failed to list folder contents", e)
             }
 
             totalFilesScanned += entries.size
 
             // One lookup per folder: all audio files in it share the same cover.
-            val (folderArtworkUri, folderArtworkLastModified) = selectFolderArtwork(entries)
+            val cover = selectFolderArtwork(entries)
+            val coverKey by lazy {
+                    try {
+                        cover?.let { coverFingerprint(it, checkpoint) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // A single unreadable cover must not block audio discovery.
+                        null
+                    }
+                }
 
             // A cue sheet next to the audio files can define the album order
             // even when the files themselves carry no track number.
-            val cueHints = readCueHints(entries, warnings, checkpoint)
+            val cueHints = readCueHints(entries, checkpoint)
 
             for (entry in entries) {
                 checkpoint()
@@ -191,6 +195,8 @@ class MusicScanner @Inject constructor(
                     traverse(entry.uri, currentDepth + 1)
                 } else if (isAudioCandidateByNameAndMime(entry.name, entry.mimeType)) {
                     val cueFile = cueHints[CueSheetParser.normalizeFileName(entry.name)]
+                    val fingerprint = if (cover == null && cueFile == null) null
+                        else "${coverKey.orEmpty()}|${cueFile?.fingerprint.orEmpty()}"
                     // A cue FILE block with several tracks describes a
                     // single-file album: emit one DiscoveredAudioFile per
                     // cue track so each becomes a separate playable entry.
@@ -212,8 +218,10 @@ class MusicScanner @Inject constructor(
                                     size = entry.size,
                                     lastModified = entry.lastModified,
                                     parentFolderUri = dirUri,
-                                    artworkFileUri = folderArtworkUri,
-                                    artworkFileLastModified = folderArtworkLastModified,
+                                    artworkFileUri = cover?.uri,
+                                    artworkFileLastModified = cover?.lastModified ?: 0L,
+                                    sidecarFingerprint = fingerprint,
+                                    artworkReadFailed = cover != null && coverKey == null,
                                     cueTrackNumber = cueTrack.number,
                                     cueDiscNumber = cueFile.discNumber,
                                     cueTitle = cueTrack.title,
@@ -233,8 +241,10 @@ class MusicScanner @Inject constructor(
                                 size = entry.size,
                                 lastModified = entry.lastModified,
                                 parentFolderUri = dirUri,
-                                artworkFileUri = folderArtworkUri,
-                                artworkFileLastModified = folderArtworkLastModified,
+                                artworkFileUri = cover?.uri,
+                                artworkFileLastModified = cover?.lastModified ?: 0L,
+                                sidecarFingerprint = fingerprint,
+                                artworkReadFailed = cover != null && coverKey == null,
                                 cueTrackNumber = track?.number,
                                 cueDiscNumber = cueFile?.discNumber,
                                 cueAlbum = cueFile?.albumTitle,
@@ -254,7 +264,11 @@ class MusicScanner @Inject constructor(
             return ScanResult.Failure(
                 folderUri = folderUri,
                 error = e,
-                message = "Could not complete the music folder scan: ${e.localizedMessage ?: e.message}"
+                message = when (e) {
+                    is DepthLimitException -> "Exceeded maximum directory depth. Select a smaller folder."
+                    is InvalidCueException -> "Could not read a complete CUE sheet. Check its tracks and timestamps."
+                    else -> "Could not read the entire folder. Check access and retry."
+                }
             )
         }
 
@@ -361,7 +375,7 @@ class MusicScanner @Inject constructor(
      */
     private fun readCueHints(
         files: List<ScannedDocument>,
-        warnings: MutableList<String>,
+
         checkpoint: () -> Unit,
     ): Map<String, CueFileInfo> {
         val hints = mutableMapOf<String, CueFileInfo>()
@@ -375,15 +389,17 @@ class MusicScanner @Inject constructor(
 
             // An unreadable sheet may define existing track IDs. Treat that
             // as incomplete discovery so those tracks survive a retry.
-            val text = readCueText(file.uri, checkpoint)
             try {
-                val sheet = CueSheetParser.parse(text)
+                val text = readCueText(file.uri, checkpoint)
+                val sheet = CueSheetParser.parse(text, strict = true)
+                val fingerprint = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).toHexString()
 
                 for (cueFile in sheet.files) {
                     if (cueFile.tracks.isEmpty()) continue
                     val key = CueSheetParser.normalizeFileName(cueFile.fileName)
-                    if (key.isEmpty() || key in hints) continue
+                    require(key.isNotEmpty() && key !in hints)
                     hints[key] = CueFileInfo(
+                        fingerprint = fingerprint,
                         fileName = cueFile.fileName,
                         discNumber = sheet.discNumber,
                         albumTitle = sheet.albumTitle,
@@ -400,10 +416,7 @@ class MusicScanner @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                warnings.add(
-                    "Failed to parse cue sheet '${file.name}': " +
-                        (e.localizedMessage ?: e.message),
-                )
+                throw InvalidCueException(e)
             }
         }
 
@@ -413,17 +426,7 @@ class MusicScanner @Inject constructor(
     /** Reads a cue sheet within the existing scan size limit. */
     private fun readCueText(uri: Uri, checkpoint: () -> Unit): String {
         val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-            val output = ByteArrayOutputStream()
-            val chunk = ByteArray(8 * 1024)
-            var total = 0
-            while (total < MAX_CUE_BYTES) {
-                checkpoint()
-                val read = stream.read(chunk)
-                if (read < 0) break
-                output.write(chunk, 0, read)
-                total += read
-            }
-            output.toByteArray()
+            CueSheetParser.readBytes(stream, checkpoint)
         } ?: throw IOException("Could not read cue sheet '${uri.lastPathSegment}'")
 
         return decodeCueText(bytes)
@@ -465,16 +468,35 @@ class MusicScanner @Inject constructor(
      * last-modified timestamp (or `null` and `0` when the folder has no usable
      * image).
      */
-    private fun selectFolderArtwork(files: List<ScannedDocument>): Pair<Uri?, Long> {
+    private fun selectFolderArtwork(files: List<ScannedDocument>): ScannedDocument? {
         val images = files.filter { file ->
             !file.isDirectory &&
                 file.name.substringAfterLast('.', "").lowercase(Locale.ROOT) in ARTWORK_EXTENSIONS
         }
 
-        val chosenName = chooseFolderArtworkName(images.map { it.name }) ?: return null to 0
-        val chosen = images.firstOrNull { it.name == chosenName } ?: return null to 0
-        return chosen.uri to chosen.lastModified
+        val chosenName = chooseFolderArtworkName(images.map { it.name }) ?: return null
+        return images.firstOrNull { it.name == chosenName }
     }
+
+    // Some providers preserve both size and timestamp on replacement. Stream once per directory.
+    private fun coverFingerprint(cover: ScannedDocument, checkpoint: () -> Unit): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update("${cover.uri}|${cover.size}|".toByteArray())
+        context.contentResolver.openInputStream(cover.uri)?.use { input ->
+            val buffer = ByteArray(32 * 1024)
+            while (true) {
+                checkpoint()
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count == 0) throw IOException()
+                digest.update(buffer, 0, count)
+            }
+        } ?: throw IOException()
+        return digest.digest().toHexString()
+    }
+
+    private class DepthLimitException : IOException()
+    private class InvalidCueException(cause: Throwable) : IOException(cause)
 
     /**
      * Pure function to determine audio candidacy from file name and MIME type.
@@ -513,6 +535,7 @@ class MusicScanner @Inject constructor(
      * track becomes a separate playable library entry.
      */
     private data class CueFileInfo(
+        val fingerprint: String,
         val fileName: String,
         val discNumber: Int?,
         val albumTitle: String?,

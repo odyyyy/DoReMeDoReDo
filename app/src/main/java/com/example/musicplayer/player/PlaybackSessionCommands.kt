@@ -16,6 +16,9 @@ import androidx.media3.session.SessionCommand
  * controller sees. The controller never gains access to the raw player.
  */
 internal object PlaybackSessionCommands {
+    const val ACTION_PLAY_NEXT = "com.example.musicplayer.PLAY_NEXT"
+    const val EXTRA_ITEM = "com.example.musicplayer.ITEM"
+    val playNext = SessionCommand(ACTION_PLAY_NEXT, Bundle.EMPTY)
 
     /** Read-only command returning the current Media3 shuffle order. */
     const val ACTION_GET_SHUFFLE_ORDER = "com.example.musicplayer.GET_SHUFFLE_ORDER"
@@ -39,4 +42,23 @@ internal object PlaybackSessionCommands {
 
     val regenerateShuffleOrder: SessionCommand =
         SessionCommand(ACTION_REGENERATE_SHUFFLE_ORDER, Bundle.EMPTY)
+}
+
+internal fun canUseQueueCommands(
+    uid: Int,
+    packageName: String,
+    trusted: Boolean,
+    appUid: Int,
+    appPackage: String,
+): Boolean = trusted && uid >= 0 && uid == appUid && packageName == appPackage
+
+/** Appending to the playlist keeps existing indices stable, including repeated tracks. */
+internal fun orderWithNext(order: IntArray, currentIndex: Int): IntArray? {
+    val position = order.indexOf(currentIndex)
+    if (position < 0) return null
+    val result = IntArray(order.size + 1)
+    order.copyInto(result, endIndex = position + 1)
+    result[position + 1] = order.size
+    order.copyInto(result, destinationOffset = position + 2, startIndex = position + 1)
+    return result
 }

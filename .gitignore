@@ -107,6 +107,7 @@ $RECYCLE.BIN/
 *.swp
 *.swo
 *.tmp
+/tmp/keepradius/
 *.bak
 
 # ==========================================

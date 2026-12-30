@@ -42,7 +42,12 @@ fun AlbumsScreen(
     // invalidate every child (and the visible album cards) while typing.
     val onFolderSelected = remember(viewModel) { viewModel::onFolderSelected }
     val onClearFolder = remember(viewModel) { viewModel::onClearFolder }
-    val onRescan = remember(viewModel) { viewModel::rescanCurrentFolder }
+    val onRescan = remember(viewModel) {
+        {
+            if (viewModel.albumsUiState.value is AlbumsUiState.Error) viewModel.retryTracks()
+            else viewModel.rescanCurrentFolder()
+        }
+    }
     val onQueryChange = remember(viewModel) { viewModel::onSearchQueryChange }
     val onOpenAlbum = remember(onAlbumSelected) {
         { album: Album -> onAlbumSelected(album.id) }
@@ -113,6 +118,8 @@ private fun AlbumsBody(
         is AlbumsUiState.Error -> MessageStatus(
             title = "Couldn't load albums",
             message = albumsState.message,
+            actionLabel = "Retry",
+            onAction = onRescan,
             isError = true,
             modifier = modifier,
         )

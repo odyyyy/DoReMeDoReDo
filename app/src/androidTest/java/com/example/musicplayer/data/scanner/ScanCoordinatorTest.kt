@@ -219,14 +219,16 @@ class ScanCoordinatorTest {
     @Test
     fun persistenceFailure_reportsFailureWithoutWipingLibrary() = runBlocking {
         val failing = FailingRepository(repository)
+        val discovery = FakeDiscovery(success(file("a.mp3"), file("b.mp3")))
         val coordinator = coordinator(
-            discovery = FakeDiscovery(success(file("a.mp3"), file("b.mp3"))),
+            discovery = discovery,
             repository = failing,
         )
         coordinator.scanFolder(FOLDER)
         assertEquals(2, dao.count())
 
         Thread.sleep(5)
+        discovery.result = success(file("new.mp3"))
         failing.failWrites = true
 
         val outcome = coordinator.scanFolder(FOLDER)
@@ -806,6 +808,60 @@ class ScanCoordinatorTest {
         assertEquals(2, status.markCount)
     }
 
+    @Test
+    fun unchangedCueSkipsExtractionAndEditedSheetRebuildsSiblings() = runBlocking {
+        val source = file("one.flac")
+        fun split(number: Int) = source.copy(
+            uri = source.uri.buildUpon().fragment("cue/$number").build(),
+            cueTrackNumber = number,
+            cueStartOffsetMs = number * 1_000L,
+            sidecarFingerprint = "sheet1",
+        )
+        val discovery = FakeDiscovery(success(split(1), split(2)))
+        val scanner = coordinator(discovery)
+        scanner.scanFolder(FOLDER)
+        metadata.reads = 0
+        scanner.scanFolder(FOLDER)
+        assertEquals(0, metadata.reads)
+        discovery.result = success(split(1), split(2).copy(sidecarFingerprint = "sheet2"))
+        scanner.scanFolder(FOLDER)
+        assertEquals(2, metadata.reads)
+    }
+
+    @Test
+    fun missingMetadataPreservesCueBoundaries() = runBlocking {
+        val source = file("broken.flac")
+        metadata.failingUris = setOf(source.name)
+        val split = (1..2).map { number ->
+            source.copy(
+                uri = source.uri.buildUpon().fragment("cue/$number").build(),
+                cueTrackNumber = number,
+                cueStartOffsetMs = number * 2000L,
+            )
+        }
+        coordinator(FakeDiscovery(success(*split.toTypedArray()))).scanFolder(FOLDER)
+        val rows = dao.getAll().sortedBy { it.cueStartOffsetMs }
+        assertEquals(2000L, rows.first().durationMs)
+        assertEquals(4000L, rows.last().cueStartOffsetMs)
+    }
+
+    @Test
+    fun fullArtworkWriteFailureIsRetriedWithUnchangedAudio() = runBlocking {
+        val store = FakeArtworkStore()
+        metadata.artwork = mapOf("a.mp3" to byteArrayOf(1))
+        metadata.fullArtwork = mapOf("a.mp3" to byteArrayOf(2))
+        store.failFull = true
+        val scanner = coordinator(FakeDiscovery(success(file("a.mp3"))), artworkStore = store)
+        scanner.scanFolder(FOLDER)
+        assertFalse(dao.getAll().single().fullArtworkScanned)
+        store.failFull = false
+        scanner.scanFolder(FOLDER)
+        val repaired = dao.getAll().single()
+        assertTrue(repaired.fullArtworkScanned)
+        assertNotNull(repaired.fullArtworkUri)
+        assertEquals(2, metadata.reads)
+    }
+
     // --- helpers -------------------------------------------------------------
 
     private fun coordinator(
@@ -915,9 +971,10 @@ class ScanCoordinatorTest {
 
         /** Number of cleanup passes requested after a completed scan. */
         var cleanups = 0
+        var failFull = false
 
         override suspend fun store(artworkBytes: ByteArray): String? {
-            if (artworkBytes.isEmpty()) return null
+            if (artworkBytes.isEmpty() || (failFull && artworkBytes[0] == 2.toByte())) return null
             stored.entries.firstOrNull { it.value.contentEquals(artworkBytes) }?.let { return it.key }
             val uri = "file:///artwork/${stored.size}.jpg"
             stored[uri] = artworkBytes
@@ -941,6 +998,8 @@ class ScanCoordinatorTest {
 
         override val lastCompletedScan: Flow<CompletedScan?> = state
 
+        override suspend fun invalidate() { state.value = null }
+
         override suspend fun markCompleted(folderUri: String, completedAt: Long) {
             markCount++
             state.value = CompletedScan(folderUri = folderUri, completedAt = completedAt)
@@ -952,14 +1011,9 @@ class ScanCoordinatorTest {
         var failWrites: Boolean = false,
     ) : TrackRepository by delegate {
 
-        override suspend fun upsertAll(tracks: List<TrackEntity>) {
+        override suspend fun applyScan(rows: List<TrackEntity>, removed: List<String>) {
             check(!failWrites) { "simulated write failure" }
-            delegate.upsertAll(tracks)
-        }
-
-        override suspend fun deleteByUris(uris: List<String>) {
-            check(!failWrites) { "simulated write failure" }
-            delegate.deleteByUris(uris)
+            delegate.applyScan(rows, removed)
         }
     }
 

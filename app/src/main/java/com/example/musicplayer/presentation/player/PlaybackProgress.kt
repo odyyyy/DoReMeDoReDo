@@ -21,6 +21,7 @@ data class PlaybackProgress(
     val positionMs: Long,
     val durationMs: Long,
     val isPlaying: Boolean,
+    val occurrence: Long = 0L,
 ) {
     /** True when a seek bar makes sense, i.e. the duration is known. */
     val isSeekable: Boolean get() = durationMs > 0L
@@ -36,7 +37,8 @@ data class PlaybackProgress(
 fun PlaybackState.toPlaybackProgress(): PlaybackProgress? {
     val track = currentTrack ?: return null
     return PlaybackProgress(
-        trackUri = track.uri,
+        trackUri = track.mediaId,
+        occurrence = occurrence,
         positionMs = positionMs,
         durationMs = durationMs,
         isPlaying = isPlaying,

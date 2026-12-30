@@ -8,10 +8,14 @@ import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaLibraryInfo
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import android.os.Trace
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.domain.model.Track
@@ -24,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -123,7 +128,14 @@ class PlayerController @Inject constructor(
      */
     private var artworkOverrides = emptyMap<String, TrackArtwork>()
 
+    private var occurrence = 0L
+    private var playlistEdited = false
+
     private val playerListener = object : Player.Listener {
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) playlistEdited = true
+        }
+
         override fun onMediaItemTransition(
             currentItem: MediaItem?,
             reason: Int,
@@ -133,26 +145,27 @@ class PlayerController @Inject constructor(
             // player already enters the item at the clip start. Just refresh the
             // projection with the item Media3 is transitioning to (the player's
             // `currentMediaItem` can still lag behind).
-            controller?.let { publish(it, QueueRefresh.CurrentIndex, currentItem) }
+            occurrence++
+            // Replacements also send onEvents. Project the new playlist only once.
+            controller?.let {
+                if (!playlistEdited && it.mediaItemCount == cachedQueue.size) {
+                    publish(it, QueueRefresh.CurrentIndex, currentItem)
+                }
+            }
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
-            // Only a timeline or shuffle-order change can alter the projected
-            // queue. Buffering, play/pause, error and mode events reuse the
-            // cached projection, so a 10,000-item queue is not re-mapped for
-            // every player callback.
-            val playlistChanged = events.containsAny(
-                Player.EVENT_TIMELINE_CHANGED,
-                Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
-            )
-            if (playlistChanged) {
-                refreshShuffleOrder(player)
+            val edited = playlistEdited
+            playlistEdited = false
+            val shuffleChanged = events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)
+            if (edited || shuffleChanged) refreshShuffleOrder(player)
+            if (!edited && shuffleChanged && !player.shuffleModeEnabled &&
+                cachedQueue.playlistIndices.isNotEmpty()
+            ) {
+                cachedQueue = cachedQueue.inPlaylistOrder(player.currentMediaItemIndex)
             }
-
-            publish(
-                player,
-                if (playlistChanged) QueueRefresh.Full else QueueRefresh.None,
-            )
+            // Source updates (duration, buffering) do not change playlist membership.
+            publish(player, if (edited) QueueRefresh.Full else QueueRefresh.None)
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -172,6 +185,7 @@ class PlayerController @Inject constructor(
             positionUpdates?.cancel()
             positionUpdates = null
             cachedQueue = PlaybackQueue()
+            playlistEdited = false
             shuffleOrder = null
             artworkOverrides = emptyMap()
             _state.value = PlaybackState()
@@ -194,12 +208,18 @@ class PlayerController @Inject constructor(
     fun connect() {
         if (controller != null || controllerFuture != null) return
 
-        val future = MediaController.Builder(context, sessionToken)
-            .setListener(controllerListener)
-            .buildAsync()
+        val future = try {
+            MediaController.Builder(context, sessionToken)
+                .setListener(controllerListener)
+                .buildAsync()
+        } catch (e: RuntimeException) {
+            connectionFailed()
+            return
+        }
         controllerFuture = future
         future.addListener(
-            {
+            listener@{
+                if (controllerFuture !== future) return@listener
                 controllerFuture = null
                 runCatching { future.get() }
                     .onSuccess { mediaController ->
@@ -211,12 +231,7 @@ class PlayerController @Inject constructor(
                         refreshShuffleOrder(mediaController)
                         updatePositionUpdates()
                     }
-                    .onFailure {
-                        _state.value = _state.value.copy(
-                            isConnected = false,
-                            playbackError = "Could not connect to the playback service.",
-                        )
-                    }
+                    .onFailure { connectionFailed() }
             },
             ContextCompat.getMainExecutor(context),
         )
@@ -232,71 +247,67 @@ class PlayerController @Inject constructor(
      * applied directly, which keeps small queues (and tests) synchronous.
      */
     fun setQueue(tracks: List<Track>, startIndex: Int) {
-        if (tracks.isEmpty()) return
-
-        val index = startIndex.coerceIn(0, tracks.lastIndex)
-        lastError = null
-        queueJob?.cancel()
-        pendingCommands.removeAll { it.replacesQueue }
-
-        if (tracks.size <= SYNCHRONOUS_QUEUE_BUILD_LIMIT) {
-            applyQueue(
-                items = tracks.map { it.toMediaItem() },
-                index = index,
-            )
-            return
-        }
-
-        queueJob = scope.launch {
-            val items = withContext(Dispatchers.Default) {
-                ArrayList<MediaItem>(tracks.size).apply {
-                    tracks.forEach { track ->
-                        ensureActive()
-                        add(track.toMediaItem())
-                    }
-                }
-            }
-            if (!isActive) return@launch
-            applyQueue(items = items, index = index)
-        }
+        replaceQueue(tracks, startIndex, shuffled = false)
     }
 
-    /**
-     * Starts a fresh queue made from [tracks] in a random order.
-     *
-     * The first item of the shuffled order is the random starting track and the
-     * rest become the shuffled "next" tracks. Building the order and the media
-     * items happens on the default dispatcher for large libraries, matching
-     * [setQueue], and a newer queue request cancels an older one that has not
-     * been applied yet.
-     */
     fun playShuffled(tracks: List<Track>) {
-        if (tracks.isEmpty()) return
+        replaceQueue(tracks, 0, shuffled = true)
+    }
 
-        lastError = null
-        queueJob?.cancel()
-        pendingCommands.removeAll { it.replacesQueue }
-
-        if (tracks.size <= SYNCHRONOUS_QUEUE_BUILD_LIMIT) {
-            applyQueue(
-                items = shuffledPlaybackQueue(tracks).map { it.toMediaItem() },
-                index = 0,
-            )
-            return
+    internal suspend fun release() = withContext(Dispatchers.Main.immediate) {
+        scope.cancel()
+        controllerFuture?.let(MediaController::releaseFuture)
+        controllerFuture = null
+        controller?.let { connected ->
+            connected.removeListener(playerListener)
+            connected.release()
         }
+        controller = null
+    }
 
-        queueJob = scope.launch {
-            val items = withContext(Dispatchers.Default) {
-                val order = shuffledPlaybackQueue(tracks)
-                ArrayList<MediaItem>(order.size).apply {
-                    order.forEach { track ->
+    private fun connectionFailed() {
+        discard(pendingCommands)
+        _state.value = _state.value.copy(
+            isConnected = false,
+            playbackError = "Could not connect to the playback service.",
+        )
+    }
+
+    private val afterBuild = mutableListOf<PendingCommand>()
+
+    private fun discard(commands: MutableList<PendingCommand>) {
+        commands.forEach { it.failureMessage?.let(userMessages::showError) }
+        commands.clear()
+    }
+
+    private fun replaceQueue(tracks: List<Track>, startIndex: Int, shuffled: Boolean) {
+        if (tracks.isEmpty()) return
+        scope.launch {
+            lastError = null
+            queueJob?.cancel()
+            queueJob = null
+            discard(afterBuild)
+            if (pendingCommands.any { it.replacesQueue }) discard(pendingCommands)
+            val index = startIndex.coerceIn(0, tracks.lastIndex)
+            if (tracks.size <= SYNCHRONOUS_QUEUE_BUILD_LIMIT) {
+                val order = if (shuffled) shuffledPlaybackQueue(tracks) else tracks
+                applyQueue(order.map { it.toMediaItem() }, index)
+                return@launch
+            }
+            queueJob = scope.launch {
+                val items = withContext(Dispatchers.Default) {
+                    val order = if (shuffled) shuffledPlaybackQueue(tracks) else tracks
+                    order.map {
                         ensureActive()
-                        add(track.toMediaItem())
+                        it.toMediaItem()
                     }
                 }
+                queueJob = null
+                applyQueue(items, index)
+                val deferred = afterBuild.toList()
+                afterBuild.clear()
+                deferred.forEach { withController(it.successMessage, it.failureMessage, command = it.command) }
             }
-            if (!isActive) return@launch
-            applyQueue(items = items, index = 0)
         }
     }
 
@@ -333,18 +344,46 @@ class PlayerController @Inject constructor(
      * Inserts [track] immediately after the current item so it plays next.
      */
     fun playNext(track: Track) = withController(
-        successMessage = "\"${track.title}\" will play next",
         failureMessage = "Couldn't play \"${track.title}\" next",
     ) { mediaController ->
-        val index = (mediaController.currentMediaItemIndex + 1)
-            .coerceIn(0, mediaController.mediaItemCount)
-        mediaController.addMediaItem(index, track.toMediaItem())
+        val item = track.toMediaItem()
+        val success = "\"${track.title}\" will play next"
+        if (!mediaController.shuffleModeEnabled) {
+            val index = (mediaController.currentMediaItemIndex + 1)
+                .coerceIn(0, mediaController.mediaItemCount)
+            mediaController.addMediaItem(index, item)
+            userMessages.showSuccess(success)
+        } else {
+            val args = Bundle().apply {
+                // Both endpoints use the same Media3 version within this app.
+                putBundle(
+                    PlaybackSessionCommands.EXTRA_ITEM,
+                    item.toBundleIncludeLocalConfiguration(MediaLibraryInfo.INTERFACE_VERSION),
+                )
+            }
+            val result = mediaController.sendCustomCommand(PlaybackSessionCommands.playNext, args)
+            result.addListener({
+                if (runCatching { result.get().resultCode }.getOrNull() == SessionResult.RESULT_SUCCESS) {
+                    userMessages.showSuccess(success)
+                    if (controller === mediaController) refreshShuffleOrder(mediaController)
+                } else {
+                    userMessages.showError("Couldn't play \"${track.title}\" next")
+                }
+            }, ContextCompat.getMainExecutor(context))
+        }
     }
 
     /**
      * Moves the queue item at [fromIndex] to [toIndex].
      */
-    fun moveQueueItem(fromIndex: Int, toIndex: Int) = withController { mediaController ->
+    fun moveQueueItem(
+        fromIndex: Int,
+        toIndex: Int,
+        expectedItems: List<PlaybackTrack>? = null,
+    ) = withController { mediaController ->
+        if (expectedItems != null &&
+            (state.value.queue.items !== expectedItems || mediaController.shuffleModeEnabled)
+        ) return@withController
         val count = mediaController.mediaItemCount
         val from = cachedQueue.playlistIndexAt(fromIndex)
         val to = cachedQueue.playlistIndexAt(toIndex)
@@ -400,7 +439,10 @@ class PlayerController @Inject constructor(
      * reached its end so the button is never a no-op.
      */
     fun togglePlayPause() = withController { mediaController ->
-        if (mediaController.isPlaying) {
+        // A queued tap can arrive after play() but before the first audio frame.
+        if (mediaController.playWhenReady && mediaController.playbackState != Player.STATE_ENDED &&
+            mediaController.playbackState != Player.STATE_IDLE
+        ) {
             mediaController.pause()
         } else {
             if (mediaController.playbackState == Player.STATE_ENDED) {
@@ -474,12 +516,17 @@ class PlayerController @Inject constructor(
      */
     private fun regenerateShuffleOrder(mediaController: MediaController) {
         runCatching {
-            mediaController.sendCustomCommand(
+            val result = mediaController.sendCustomCommand(
                 PlaybackSessionCommands.regenerateShuffleOrder,
                 Bundle.EMPTY,
             )
-        }.onFailure { error ->
-            Log.e(TAG, "Could not draw a new shuffle order", error)
+            result.addListener({
+                if (controller === mediaController && mediaController.shuffleModeEnabled) {
+                    refreshShuffleOrder(mediaController)
+                }
+            }, ContextCompat.getMainExecutor(context))
+        }.onFailure {
+            Log.e(TAG, "Could not draw a new shuffle order")
         }
     }
 
@@ -495,14 +542,19 @@ class PlayerController @Inject constructor(
     }
 
     /** Applies a completed lookup only while it still covers the displayed queue. */
-    internal fun updateQueueArtwork(
+    internal suspend fun updateQueueArtwork(
         items: List<PlaybackTrack>,
         artworkByUri: Map<String, TrackArtwork>,
     ): Boolean {
-        if (state.value.queue.items !== items) return false
+        val queue = state.value.queue
+        // Media3 can publish the same sequence again while artwork is being projected.
+        if (queue.items != items) return false
+        val updated = withContext(Dispatchers.Default) { queue.withArtwork(artworkByUri) }
+        if (cachedQueue.items != items) return false
         val player = controller ?: return true
         artworkOverrides = artworkByUri
-        publish(player, QueueRefresh.Full)
+        cachedQueue = cachedQueue.copy(items = updated.items)
+        publish(player)
         return true
     }
 
@@ -526,14 +578,18 @@ class PlayerController @Inject constructor(
         replacesQueue: Boolean = false,
         command: (MediaController) -> Unit,
     ) {
-        val mediaController = controller
-        if (mediaController != null) {
-            runCommand(mediaController, successMessage, failureMessage, command)
-            return
+        scope.launch {
+            val mediaController = controller
+            when {
+                queueJob?.isActive == true -> afterBuild +=
+                    PendingCommand(successMessage, failureMessage, replacesQueue, command)
+                mediaController != null -> runCommand(mediaController, successMessage, failureMessage, command)
+                else -> {
+                    pendingCommands += PendingCommand(successMessage, failureMessage, replacesQueue, command)
+                    connect()
+                }
+            }
         }
-
-        pendingCommands += PendingCommand(successMessage, failureMessage, replacesQueue, command)
-        connect()
     }
 
     private fun runCommand(
@@ -548,8 +604,8 @@ class PlayerController @Inject constructor(
                 .onSuccess {
                     successMessage?.let(userMessages::showSuccess)
                 }
-                .onFailure { error ->
-                    Log.e(TAG, "Playback command failed", error)
+                .onFailure {
+                    Log.e(TAG, "Playback command failed")
                     lastError = "Playback command failed."
                     failureMessage?.let(userMessages::showError)
                 }
@@ -564,8 +620,8 @@ class PlayerController @Inject constructor(
                 .onSuccess {
                     pending.successMessage?.let(userMessages::showSuccess)
                 }
-                .onFailure { error ->
-                    Log.e(TAG, "Playback command failed", error)
+                .onFailure {
+                    Log.e(TAG, "Playback command failed")
                     lastError = "Playback command failed."
                     pending.failureMessage?.let(userMessages::showError)
                 }
@@ -646,6 +702,7 @@ class PlayerController @Inject constructor(
             repeatMode = PlaybackRepeatMode.fromPlayerRepeatMode(player.repeatMode),
             hasEnded = player.playbackState == Player.STATE_ENDED,
             queue = cachedQueue,
+            occurrence = occurrence,
             playbackError = lastError,
         )
     }
@@ -687,6 +744,15 @@ class PlayerController @Inject constructor(
     }
 
     private fun buildQueue(player: Player): PlaybackQueue {
+        Trace.beginSection("PlayerController.buildQueue")
+        return try {
+            projectPlaylist(player)
+        } finally {
+            Trace.endSection()
+        }
+    }
+
+    private fun projectPlaylist(player: Player): PlaybackQueue {
         val count = player.mediaItemCount
         if (count == 0) {
             artworkOverrides = emptyMap()

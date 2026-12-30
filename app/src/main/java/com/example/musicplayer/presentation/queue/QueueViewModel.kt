@@ -3,6 +3,7 @@ package com.example.musicplayer.presentation.queue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.musicplayer.player.PlaybackQueue
+import com.example.musicplayer.player.PlaybackTrack
 import com.example.musicplayer.player.PlaybackState
 import com.example.musicplayer.player.PlayerController
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -50,8 +51,8 @@ class QueueViewModel @Inject constructor(
     }
 
     /** Moves the queue item at [fromIndex] to [toIndex]. */
-    fun onMove(fromIndex: Int, toIndex: Int) {
-        playerController.moveQueueItem(fromIndex, toIndex)
+    fun onMove(fromIndex: Int, toIndex: Int, items: List<PlaybackTrack>) {
+        playerController.moveQueueItem(fromIndex, toIndex, items)
     }
 
     /** Removes the queue item at [index]. */

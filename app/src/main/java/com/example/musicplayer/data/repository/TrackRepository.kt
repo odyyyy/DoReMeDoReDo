@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.Flow
  */
 interface TrackRepository {
 
+    /** Publishes all changes from a completed traversal in one transaction. */
+    suspend fun applyScan(rows: List<TrackEntity>, removed: List<String>)
+
     /**
      * Observes every indexed track.
      */

@@ -502,10 +502,12 @@ fun AppNavigation(
                     ),
                 ) {
                     DestinationSurface(bottomInset = albumBottomInset) {
-                        AlbumScreen(
-                            albumIndex = libraryViewModel.albumIndex,
-                            onBackClicked = { navController.popBackStack() },
-                        )
+                        CompositionLocalProvider(LocalEqualizerVisible provides !albumOverlayVisible) {
+                            AlbumScreen(
+                                albumIndex = libraryViewModel.albumIndex,
+                                onBackClicked = { navController.popBackStack() },
+                            )
+                        }
                     }
                 }
 
@@ -818,8 +820,8 @@ internal fun RetainedTabLayout(
  */
 @Composable
 private fun DestinationSurface(
-    bottomInset: Dp = 0.dp,
     modifier: Modifier = Modifier,
+    bottomInset: Dp = 0.dp,
     content: @Composable () -> Unit,
 ) {
     Box(

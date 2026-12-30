@@ -5,6 +5,35 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CueSheetParserTest {
+    @Test
+    fun strictScanRejectsIncompleteDuplicateAndInvalidBoundaries() {
+        val prefix = "FILE album.flac WAVE\nTRACK 01 AUDIO\nINDEX 01 00:01:00\n"
+        val invalid = listOf(
+            "TRACK 02 AUDIO",
+            "TRACK 01 AUDIO\nINDEX 01 00:02:00",
+            "TRACK 02 AUDIO\nINDEX 01 00:00:74",
+            "TRACK 02 AUDIO\nINDEX 01 00:01:00",
+            "TRACK 02 AUDIO\nINDEX 01 00:02:75",
+            "TRACK 02 AUDIO\nINDEX 01 00:60:00",
+        )
+        invalid.forEach { tail ->
+            org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                CueSheetParser.parse(prefix + tail, strict = true)
+            }
+        }
+        val valid = CueSheetParser.parse(prefix + "TRACK 02 AUDIO\nINDEX 01 00:02:00", strict = true)
+        assertEquals(2000L, valid.files.single().tracks.last().startOffsetMs)
+    }
+
+    @Test
+    fun exactSizeLimitIsAcceptedAndAnExtraByteFails() {
+        val limit = CueSheetParser.MAX_BYTES
+        assertEquals(limit, CueSheetParser.readBytes(ByteArray(limit).inputStream()) {}.size)
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            CueSheetParser.readBytes(ByteArray(limit + 1).inputStream()) {}
+        }
+    }
+
 
     @Test
     fun `parses a multi-file sheet into one track per file`() {

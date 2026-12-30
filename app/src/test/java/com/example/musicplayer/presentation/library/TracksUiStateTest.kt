@@ -2,6 +2,7 @@ package com.example.musicplayer.presentation.library
 
 import com.example.musicplayer.domain.model.Track
 import com.example.musicplayer.domain.model.TrackSort
+import com.example.musicplayer.domain.usecase.filterAndSortTracks
 import com.example.musicplayer.domain.usecase.indexAlbums
 import com.example.musicplayer.presentation.album.AlbumIndex
 import com.example.musicplayer.presentation.album.AlbumUiState
@@ -25,6 +26,35 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TracksUiStateTest {
+
+    @Test
+    fun largeLibrarySearchAndAlbumIndexCosts() {
+        for (size in listOf(5_000, 10_000)) {
+            val tracks = List(size) { i ->
+                track("content://test/$i", "Song $i").copy(album = "Album ${i / 10}")
+            }
+            val search = mutableListOf<Long>()
+            val rebuild = mutableListOf<Long>()
+            repeat(11) { pass ->
+                val start = System.nanoTime()
+                val visible = filterAndSortTracks(
+                    tracks = tracks, query = "Song 4", sort = TrackSort.TITLE, shuffleSeed = 0L,
+                )
+                val split = System.nanoTime()
+                val index = AlbumIndex(TrackLibrary(tracks), indexAlbums(tracks))
+                val end = System.nanoTime()
+                assertEquals(1_111, visible.size)
+                assertEquals(size / 10, index.albums.size)
+                if (pass > 0) {
+                    search += split - start
+                    rebuild += end - split
+                }
+            }
+            // Timings are diagnostic only. CI scheduling must not decide correctness.
+            fun medianUs(samples: List<Long>): Long = samples.sorted().let { (it[4] + it[5]) / 2_000 }
+            println("Library rows=$size searchUs=${medianUs(search)} rebuildUs=${medianUs(rebuild)}")
+        }
+    }
 
     private fun track(
         uri: String,
@@ -241,6 +271,6 @@ class TracksUiStateTest {
 
         assertEquals(1, results.size)
         val error = results.single() as TracksUiState.Error
-        assertEquals("db gone", error.message)
+        assertEquals("Could not load the library. Retry the request.", error.message)
     }
 }

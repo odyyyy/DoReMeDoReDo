@@ -2,6 +2,9 @@ package com.example.musicplayer.presentation.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -106,7 +109,9 @@ fun SettingsScreen(
                     onClearFolderClicked = onClearFolder,
                 )
 
-                is LibraryUiState.Ready -> Column(modifier = Modifier.fillMaxSize()) {
+                is LibraryUiState.Ready -> Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                ) {
                     FolderCard(
                         state = state,
                         onChangeFolderClicked = selectFolder,
@@ -210,7 +215,7 @@ private fun FolderCard(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
                 onClick = onRescanClicked,
                 enabled = !state.isScanning,
@@ -260,8 +265,8 @@ private fun LibraryCard(
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = "The library is read from disk only when you rescan; nothing is " +
-                "sent anywhere.",
+            text = "The library index and playback preferences stay out of cloud backup. " +
+                "Android can transfer them during device setup. Folder access may need to be granted again.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
         )

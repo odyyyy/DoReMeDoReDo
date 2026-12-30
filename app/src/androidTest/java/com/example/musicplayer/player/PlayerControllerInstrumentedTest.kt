@@ -1,18 +1,21 @@
 package com.example.musicplayer.player
 
+import android.content.ComponentName
 import android.content.ContentValues
 import android.net.Uri
 import android.provider.MediaStore
-import android.util.Log
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.musicplayer.core.messages.UserMessageBus
 import com.example.musicplayer.domain.model.Track
 import com.example.musicplayer.domain.model.TrackArtwork
 import java.io.File
-import kotlinx.coroutines.CoroutineScope
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -41,26 +44,33 @@ class PlayerControllerInstrumentedTest {
     private val createdFiles = mutableListOf<File>()
     private val mediaStoreUris = mutableListOf<Uri>()
 
-    private val diagScope = CoroutineScope(Dispatchers.Default)
-
     @Before
-    fun setUp() {
-        controller = PlayerController(context, UserMessageBus())
-        diagScope.launch {
-            controller.state.collect { Log.d("PlayerDiag", "state: $it") }
+    fun setUp() = runBlocking {
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val session = withContext(Dispatchers.Main) {
+            MediaController.Builder(context, token).buildAsync()
         }
-        Log.d("PlayerDiag", "setUp: calling connect")
-        controller.connect()
+        try {
+            val reset = session.get(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            withContext(Dispatchers.Main) {
+                reset.pause()
+                reset.clearMediaItems()
+                reset.shuffleModeEnabled = false
+                reset.repeatMode = Player.REPEAT_MODE_OFF
+            }
+        } finally {
+            withContext(Dispatchers.Main) { MediaController.releaseFuture(session) }
+        }
+        controller = PlayerController(context, UserMessageBus())
+        withContext(Dispatchers.Main) { controller.connect() }
     }
 
     @After
-    fun cancelDiag() {
-        diagScope.cancel()
-    }
-
-    @After
-    fun tearDown() {
-        controller.pause()
+    fun tearDown() = runBlocking {
+        if (::controller.isInitialized) {
+            withContext(Dispatchers.Main) { controller.pause() }
+            controller.release()
+        }
         createdFiles.forEach { it.delete() }
         mediaStoreUris.forEach { uri -> runCatching { context.contentResolver.delete(uri, null, null) } }
         mediaStoreUris.clear()
@@ -120,11 +130,9 @@ class PlayerControllerInstrumentedTest {
 
     @Test
     fun playPauseSeek_andUnreadableUriIsReportedWithoutCrashing() = runBlocking {
-        Log.d("PlayerDiag", "stage: waiting for connection")
         withTimeout(CONNECT_TIMEOUT_MS) {
             controller.state.first { it.isConnected }
         }
-        Log.d("PlayerDiag", "stage: connected")
 
         val file = TestTracks.wavFile(
             context = context,
@@ -133,7 +141,6 @@ class PlayerControllerInstrumentedTest {
         ).also { createdFiles += it }
         val track = TestTracks.track(file, "Playback Test", durationMs = 5_000)
 
-        Log.d("PlayerDiag", "stage: setQueue")
         controller.setQueue(listOf(track), startIndex = 0)
 
         val playing = withTimeout(PLAYBACK_TIMEOUT_MS) {
@@ -394,6 +401,44 @@ class PlayerControllerInstrumentedTest {
      * playlist index. This exercises the custom session command that exposes
      * `ExoPlayer.shuffleOrder` to the app.
      */
+    @Test
+    fun playNextFollowsShuffleOrderWithDuplicates() = runBlocking {
+        withTimeout(CONNECT_TIMEOUT_MS) { controller.state.first { it.isConnected } }
+        val original = wavTrack("original", "Original")
+        val next = wavTrack("inserted", "Inserted")
+        controller.setQueue(List(4) { original }, 0)
+        controller.setShuffleModeEnabled(true)
+        withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { it.isPlaying && it.queue.playlistIndices.size == 4 }
+            controller.playNext(next)
+            controller.state.first {
+                it.queue.size == 5 && it.queue.items.getOrNull(it.queue.currentIndex + 1)?.mediaId == next.uri
+            }
+            controller.seekToNext()
+            controller.state.first { it.currentTrack?.mediaId == next.uri }
+        }
+        Unit
+    }
+
+    @Test
+    fun commandsDuringConversionFollowReplacement() = runBlocking {
+        withTimeout(CONNECT_TIMEOUT_MS) { controller.state.first { it.isConnected } }
+        val original = wavTrack("bulk", "Bulk")
+        val extra = wavTrack("extra", "Extra")
+        // Keep all three calls in one Main turn so conversion cannot finish between them.
+        withContext(Dispatchers.Main) {
+            controller.setQueue(List(101) { original }, 0)
+            controller.addToQueue(extra)
+            controller.togglePlayPause()
+        }
+        withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first {
+                it.queue.size == 102 && !it.isPlaying && it.queue.items.any { row -> row.mediaId == extra.uri }
+            }
+        }
+        Unit
+    }
+
     @Test
     fun shuffleQueue_isProjectedInPlayOrderAndMapsBackToPlaylist() = runBlocking {
         withTimeout(CONNECT_TIMEOUT_MS) {
@@ -675,6 +720,7 @@ class PlayerControllerInstrumentedTest {
      * `DefaultMediaSourceFactory` did not break content-provider playback.
      */
     @Test
+    @SdkSuppress(minSdkVersion = 29) // MediaStore fixture requires scoped storage.
     fun contentUriTrack_startsPlayback() = runBlocking {
         withTimeout(CONNECT_TIMEOUT_MS) {
             controller.state.first { it.isConnected }
@@ -707,6 +753,7 @@ class PlayerControllerInstrumentedTest {
      * seekable for a non-zero clip start.
      */
     @Test
+    @SdkSuppress(minSdkVersion = 29) // MediaStore fixture requires scoped storage.
     fun contentUriCueAlbum_boundsAndAdvancesTheFirstSplit() = runBlocking {
         withTimeout(CONNECT_TIMEOUT_MS) {
             controller.state.first { it.isConnected }

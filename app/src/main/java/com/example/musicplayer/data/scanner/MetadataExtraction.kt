@@ -3,7 +3,7 @@ package com.example.musicplayer.data.scanner
 import com.example.musicplayer.domain.model.DiscoveredAudioFile
 
 /** Limits the results and encoded artwork held outside the scan cache. */
-internal const val METADATA_BATCH_SIZE = 16
+internal const val METADATA_BATCH_SIZE = 4
 
 /**
  * Reads metadata for discovered audio files.

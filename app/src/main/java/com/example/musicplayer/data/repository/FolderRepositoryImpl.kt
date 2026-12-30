@@ -3,10 +3,17 @@ package com.example.musicplayer.data.repository
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import androidx.documentfile.provider.DocumentFile
 import com.example.musicplayer.domain.model.SelectedFolder
 import com.example.musicplayer.domain.repository.FolderRepository
@@ -15,7 +22,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
@@ -32,6 +39,7 @@ class FolderRepositoryImpl @Inject constructor(
 ) : FolderRepository {
 
     private companion object {
+        val RETIRED = stringSetPreferencesKey("retired_music_folders")
         val KEY_FOLDER_URI = stringPreferencesKey("selected_folder_uri")
         val KEY_FOLDER_NAME = stringPreferencesKey("selected_folder_name")
     }
@@ -52,72 +60,115 @@ class FolderRepositoryImpl @Inject constructor(
                     uri = uriStr,
                     displayName = nameStr,
                     isAccessPersisted = hasAccess,
+                    canRead = canRead(uriStr.toUri()),
                 )
             } else {
                 null
             }
         }
         .flowOn(ioDispatcher)
-        .catch { emit(null) }
-
-    override suspend fun setSelectedFolder(uri: Uri, displayName: String): Boolean {
-        takePersistablePermission(uri)
-
-        dataStore.edit { prefs ->
-            prefs[KEY_FOLDER_URI] = uri.toString()
-            prefs[KEY_FOLDER_NAME] = displayName
+        .retryWhen { cause, _ ->
+            if (cause !is java.io.IOException) throw cause
+            val failedRevision = permissionRevision.value
+            emit(null)
+            // Resume on an explicit refresh or picker result, without polling.
+            permissionRevision.first { it != failedRevision }
+            true
         }
-        val hasAccess = hasValidPermission(uri.toString())
-        refreshSelectedFolderAccess()
-        return hasAccess
+
+    private val grantMutex = Mutex()
+    @Volatile private var queueUses: (String) -> Boolean = { false }
+
+    override fun setQueueUsage(check: (String) -> Boolean) {
+        queueUses = check
     }
+
+    override suspend fun setSelectedFolder(uri: Uri, displayName: String): Boolean =
+        withContext(ioDispatcher) {
+            grantMutex.withLock {
+                val previous = dataStore.data.first()[KEY_FOLDER_URI]
+                val held = hasValidPermission(uri.toString())
+                if (!held) {
+                    try {
+                        context.contentResolver.takePersistableUriPermission(
+                            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    } catch (_: SecurityException) {
+                        // Some providers only offer the temporary picker grant.
+                    } catch (_: IllegalArgumentException) {
+                        // The document provider may have disappeared.
+                    }
+                }
+                val readable = canRead(uri)
+                val persisted = hasValidPermission(uri.toString())
+                if (!readable && previous != null) {
+                    if (!held && persisted && previous != uri.toString()) release(uri)
+                    refreshSelectedFolderAccess()
+                    return@withLock false
+                }
+                try {
+                    dataStore.edit { prefs ->
+                        val retired = prefs[RETIRED].orEmpty() + listOfNotNull(previous)
+                        prefs[RETIRED] = retired - uri.toString()
+                        prefs[KEY_FOLDER_URI] = uri.toString()
+                        prefs[KEY_FOLDER_NAME] = displayName
+                    }
+                } catch (e: Exception) {
+                    if (!held && persisted && previous != uri.toString()) release(uri)
+                    throw e
+                }
+                refreshSelectedFolderAccess()
+                readable
+            }
+        }
 
     override suspend fun clearSelectedFolder() {
-        dataStore.edit { prefs ->
-            prefs.remove(KEY_FOLDER_URI)
-            prefs.remove(KEY_FOLDER_NAME)
-        }
-    }
-
-    override fun hasValidPermission(uriString: String): Boolean {
-        if (uriString.isBlank()) return false
-        val uri = try {
-            Uri.parse(uriString)
-        } catch (e: Exception) {
-            return false
-        }
-
-        // The persisted grant already decides the result (`canRead || persisted`),
-        // so it is checked first and short-circuits. That matters on startup: the
-        // DocumentFile probe below costs two content-provider round-trips, and the
-        // library screen waits for this check before it shows any tracks. In the
-        // normal case (a folder picked with a persistable grant) it never runs.
-        val persisted = try {
-            context.contentResolver.persistedUriPermissions.any {
-                it.uri == uri && it.isReadPermission
+        grantMutex.withLock {
+            dataStore.edit { prefs ->
+                prefs[KEY_FOLDER_URI]?.let { prefs[RETIRED] = prefs[RETIRED].orEmpty() + it }
+                prefs.remove(KEY_FOLDER_URI)
+                prefs.remove(KEY_FOLDER_NAME)
             }
-        } catch (e: Exception) {
-            false
         }
-        if (persisted) return true
-
-        val docFile = try {
-            DocumentFile.fromTreeUri(context, uri)
-        } catch (e: Exception) {
-            null
-        }
-
-        return docFile?.exists() == true && docFile.canRead()
+        releaseUnused()
     }
 
-    private fun takePersistablePermission(uri: Uri) {
-        try {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        } catch (e: Exception) {
-            // Ignore if provider does not support persistable permissions
+    override suspend fun releaseUnused() = withContext(ioDispatcher) {
+        grantMutex.withLock {
+            try {
+                val prefs = dataStore.data.first()
+                val retired = prefs[RETIRED].orEmpty()
+                if (retired.isEmpty()) return@withLock
+                val removed = retired.filter { tree ->
+                    tree != prefs[KEY_FOLDER_URI] && !queueUses(tree) && release(tree.toUri())
+                }
+                if (removed.isNotEmpty()) dataStore.edit { it[RETIRED] = retired - removed.toSet() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("FolderRepository", "Will retry folder permission cleanup")
+            }
         }
+    }
+
+    private fun release(uri: Uri): Boolean = try {
+        context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        true
+    } catch (_: SecurityException) {
+        !hasValidPermission(uri.toString())
+    }
+
+    override fun hasValidPermission(uriString: String): Boolean = try {
+        context.contentResolver.persistedUriPermissions.any {
+            it.isReadPermission && it.uri.toString() == uriString
+        }
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    private fun canRead(uri: Uri): Boolean = try {
+        DocumentFile.fromTreeUri(context, uri)?.let { it.exists() && it.canRead() } == true
+    } catch (_: Exception) {
+        false
     }
 }

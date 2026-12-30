@@ -2749,3 +2749,58 @@ Remove the stutter and flash that occurred only when returning from the playback
 
 - Slide the Mini Player and bottom navigation together over 200 ms when entering or leaving album details. Read the animated offset during placement and reserve the destination's content padding up front.
 - Release, debug and Android test builds passed. All 155 debug unit tests passed. The focused Compose test passed on API 37 and checked intermediate and final positions in both directions.
+
+## Task 57 — Reduce release APK size without changing playback or UI
+
+**Status:** DONE
+
+- Run `./gradlew :app:assembleRelease -PsplitApksByAbi=true` to build four ABI-specific APKs plus a universal fallback. Default packaging stays unchanged.
+- Universal 2,550,845 bytes, arm64-v8a 2,454,973 bytes, armeabi-v7a 2,450,465 bytes, x86 2,451,009 bytes, x86_64 2,452,015 bytes.
+- Kept AGP's optimized R8 defaults. Disabling Compose tracing saved no packaged bytes, so the experimental rule was removed.
+- Release assembly and debug unit tests passed. SHA-256 matched for all 121 payload entries in each smaller APK against the universal build. Only six other-ABI libraries were omitted. No runtime benchmarks or UI tests were run.
+
+## Task 58 — Fix the Media3 release lint error
+
+**Status:** DONE
+
+- Use `SessionError` constants for unsupported commands and invalid session state. Both numeric result codes are unchanged.
+- Release lint passed with 0 errors, 28 warnings and 1 hint. All 155 debug unit tests passed. Release APK, release AAB and debug test APK assembled. The unknown-command callback was not exercised in a dedicated instrumented run.
+
+## Task 59 — Protect library publication, folder access and playback commands
+
+**Status:** Implemented. Android runtime verification pending.
+
+- Restricted internal Media3 commands to the trusted app identity and applied Play next to the actual shuffle traversal. Deferred actions follow asynchronous queue replacement. Failed connections discard pending actions.
+- Combined scan writes and batched deletions in one Room transaction. Invalidate the completion marker before publication so a restart retries interrupted work. Scope track and album subscriptions to the published folder.
+- Distinguished temporary access, persistent grants and unavailable storage. Retire old grants once the playlist no longer needs them. Serialized saved playback writes and clears and added recovery for storage failures.
+- 157 JVM tests passed including identity and shuffle checks. Release lint passed with 26 warnings. Release APK, bundle and debug Android test APK assembled.
+- Added Android regression coverage for batch rollback, interrupted publication, denied folder replacement, deferred queue edits and shuffled insertion. These tests were compiled only. Verify external controllers, folder transitions, storage failures and playback on API 26 and 37.
+
+## Task 60 — Reduce repeated queue and scan work and protect playback state
+
+**Status:** Code implemented. Android measurements and runtime verification pending.
+
+- Reuse queue rows, avoid rebuilding on ordinary transitions and project artwork off Main. Track CUE media IDs and repeated occurrences separately. Reject stale reorder gestures and expire unconfirmed seeks after two seconds.
+- Stop periodic position saves on pause and suspend the album indicator under the player. Keep controller ownership unchanged pending lifecycle measurements.
+- Limit parallel metadata extraction to two readers and batches of four. Room 8 to 9 adds a nullable fingerprint for CUE sheets and folder artwork. Skip unchanged writes, retain previous artwork on storage failures and retry missing variants.
+- Reject incomplete CUE sheets before publishing changes, preserve fallback offsets and use safe error messages. Exclude the database and DataStore from cloud backup and allow device transfer on API 31+.
+- 161 JVM tests passed. Release lint reported 0 errors, 26 warnings and 1 hint. Release APK, bundle and debug Android test APK assembled.
+- Run Android tests on API 26 and 37 including migration, artwork recovery, restoration without grants and playback gestures. Measure queue rebuilds, frame timing, scan memory, controller lifetime and paused power consumption before drawing performance conclusions.
+
+## Task 61 — Improve compact layouts and repeatable release verification
+
+**Status:** Implemented. Automated Android acceptance and clean-start measurements complete. Loaded-library profiling remains open.
+
+- Added scrolling and wrapping for recovery and playback controls, TalkBack queue moves and tests for 320 dp height at 2× font scale. Hide reorder handles when unavailable.
+- Added library trace events, synthetic search and album rebuild timings, and stage logs for folder access with the original five-second timeout. Retain the current tab lifecycle pending runtime measurements.
+- Constrained transitive Guava to the patched Android version. Reviewed release permissions and documented all remaining lint findings in RELEASE_CHECKLIST.md.
+- Verified 162 JVM tests, release lint (0 errors, 20 warnings), R8 APK, bundle, test APK, APK signature and 204 release dependency coordinates.
+
+## Task 62 — Validate Android compatibility and release performance
+
+**Status:** Functional verification complete on API 26 and 37. Performance follow-up remains open.
+
+- Reset shared Media3 state between controller tests and release each test controller. Fixed an artwork refresh race when Media3 republishes an equivalent queue during artwork projection.
+- Passed 131 instrumented tests on API 26 and 133 on API 37. Two cases use a scoped MediaStore fixture available from API 29. Four Room migrations and ten additional runs of the folder access suite passed on each API.
+- Installed the minified APK on both API levels and ran ten cold starts and ten Home returns per API with an empty library. API 37 release imported the 1,000- and 5,000-track synthetic fixtures. Unchanged scans reported zero added, updated or removed tracks. Ran twenty cold starts and twenty Home returns with the 5,000-track database, split between fresh playback state and a saved paused item. The release checklist records timings and memory samples.
+- Pending work includes first usable row and UI traces on 5,000–10,000 indexed tracks, matched queue transition and import measurements, paused energy measurements and an upgrade install over an older minified APK.

@@ -1,7 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="background_dark">#0E0E10</color>
-    <color name="surface_dark">#161619</color>
-    <color name="surface_variant_dark">#232327</color>
-    <color name="accent_teal">#4DB6AC</color>
 </resources>
