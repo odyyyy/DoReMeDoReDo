@@ -2921,3 +2921,41 @@ Remove the stutter and flash that occurred only when returning from the playback
 **Status:** DONE
 
 - Centered the complete outline on both axes for color and monochrome adaptive icons. Moved the bubble slightly inward to keep the original scale within the 33 dp safe radius. Checked opposing margins numerically and assembled debug successfully.
+
+## Task 79 — Separate the mini player from the tab bar
+
+**Status:** DONE
+
+- Inset the rounded panel, added a subtle warm gradient, enlarged artwork and moved the 48 dp playback button left. Overlay progress at the bottom to keep panel height stable when seekability changes.
+- Debug assembly, 165 unit tests and Android test Kotlin compilation passed. UI tests were not run.
+
+## Task 80 — Refine mini-player contrast and control spacing
+
+**Status:** DONE
+
+- Replaced the gradient card with a full-width graphite panel, a top progress line and a dark gap above navigation. Moved Play left by 16 dp with Next visible and 10 dp otherwise. Buffering now overlays artwork to preserve title width.
+- Debug assembly, 165 unit tests and Android test Kotlin compilation passed. Visual verification remains open.
+
+## Task 81 — Restore the compact mini player
+
+**Status:** DONE
+
+- Restored the original full-width layout with the warm gradient and a 10 dp left shift for Play/Pause. Debug assembly, 165 unit tests and Android test Kotlin compilation passed.
+
+## Task 82 — Adjust the mini-player gradient
+
+**Status:** DONE
+
+- Changed the gradient from graphite near the artwork to muted amber behind the controls. Layout unchanged. Debug assembly passed.
+
+## Task 83 — Restore the previous mini-player gradient
+
+**Status:** DONE
+
+- Restored the subtle gold tint near the artwork fading to graphite behind the controls. Layout unchanged.
+
+## Task 84 — Darken the mini-player gradient
+
+**Status:** DONE
+
+- Lowered the brightness at both ends while keeping the warm tint near the artwork.

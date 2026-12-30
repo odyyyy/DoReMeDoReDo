@@ -29,6 +29,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -76,10 +78,19 @@ fun MiniPlayer(
     val colors = MaterialTheme.colorScheme
     val dragOffset = remember { mutableFloatStateOf(0f) }
 
+    val panelBrush = remember(colors) {
+        Brush.horizontalGradient(
+            listOf(
+                lerp(colors.surfaceContainer, colors.primary, 0.11f),
+                colors.surfaceContainer,
+            ),
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.surfaceContainer),
+            .background(panelBrush),
     ) {
         MiniPlayerProgress(progress = progress)
 
@@ -169,6 +180,8 @@ fun MiniPlayer(
                     modifier = Modifier.size(22.dp),
                 )
             }
+
+            Spacer(modifier = Modifier.width(10.dp))
 
             if (state.hasNext) {
                 IconButton(onClick = onNext) {
