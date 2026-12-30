@@ -300,19 +300,8 @@ private fun TrackList(
     }
 }
 
-/** Subtitle line under the tab title: library size, active filter, sort order. */
 private fun tracksSubtitle(state: TracksUiState): String = when {
-    state is TracksUiState.Ready && state.totalTracks > 0 -> buildString {
-        append(
-            if (state.isFiltered) {
-                "${state.tracks.size} of ${state.totalTracks} tracks"
-            } else {
-                "${state.totalTracks} tracks"
-            },
-        )
-        append(" · ")
-        append(state.sort.label)
-    }
-
-    else -> "Local files"
+    state !is TracksUiState.Ready || state.totalTracks == 0 -> "Local files"
+    state.isFiltered -> "${state.tracks.size} of ${state.totalTracks} tracks"
+    else -> "${state.totalTracks} tracks"
 }

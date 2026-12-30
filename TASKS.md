@@ -2883,3 +2883,16 @@ Remove the stutter and flash that occurred only when returning from the playback
 
 - Enlarged the splash and animation by 16% and raised the speech bubble to clear Pause throughout the bounce. Kept the 1.5 second timing.
 - Enlarged both adaptive launcher layers by about 5% within the 33 dp safe radius. Geometry checked numerically. Debug assembly and all 165 unit tests passed.
+
+## Task 73 — Improve Settings spacing and navigation
+
+**Status:** DONE
+
+- Grouped both preferences in full-width toggle rows with 20 dp between copy and switches. The whole screen scrolls together, including folder actions and library details.
+- Added standard and narrow large-font previews. Debug assembly and all 165 unit tests passed. Visual verification remains open because Android Studio could not load ComposeViewAdapter.
+
+## Task 74 — Align tab titles and simplify the Tracks subtitle
+
+**Status:** DONE
+
+- Matched the Settings top inset to the 8 dp inset on Tracks and Albums. Kept track counts and removed the sort label and separator. Debug assembly and all 165 unit tests passed.

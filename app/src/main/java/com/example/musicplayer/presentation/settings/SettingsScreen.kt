@@ -2,7 +2,7 @@ package com.example.musicplayer.presentation.settings
 
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.FlowRow
@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -35,23 +37,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.musicplayer.presentation.folders.FolderSelectionContent
-import com.example.musicplayer.presentation.library.LibraryScanStatus
+import androidx.compose.ui.tooling.preview.Preview
+import com.example.musicplayer.domain.model.SelectedFolder
+import com.example.musicplayer.ui.theme.DoReMeDoReDoTheme
 import com.example.musicplayer.presentation.library.LibraryUiState
 import com.example.musicplayer.presentation.library.LibraryViewModel
 import com.example.musicplayer.presentation.library.TracksUiState
 import com.example.musicplayer.presentation.library.rememberFolderPicker
 
-/**
- * Settings tab: the music folder (select, change, rescan), audio preferences,
- * and the state of the indexed library.
- *
- * Folder management and audio playback preferences live here instead of on the
- * browsing tabs so the Tracks and Albums screens stay focused on music, and every
- * setting is in one predictable place.
- */
 @Composable
 fun SettingsScreen(
     viewModel: LibraryViewModel,
@@ -62,182 +59,166 @@ fun SettingsScreen(
     val tracksState by viewModel.tracksUiState.collectAsStateWithLifecycle()
     val isVolumeNormalizationEnabled by viewModel.isVolumeNormalizationEnabled.collectAsStateWithLifecycle()
 
-    // Stable wrappers so the folder cards are not invalidated by a fresh method
-    // reference on every recomposition of the tab.
-    val onFolderSelected = remember(viewModel) { viewModel::onFolderSelected }
-    val onClearFolder = remember(viewModel) { viewModel::onClearFolder }
-    val onRescan = remember(viewModel) { viewModel::rescanCurrentFolder }
-    val selectFolder = rememberFolderPicker(onFolderSelected)
-    val onVolumeNormalizationChanged = remember(viewModel) {
-        { enabled: Boolean -> viewModel.setVolumeNormalizationEnabled(enabled) }
-    }
+    val selectFolder = rememberFolderPicker(remember(viewModel) { viewModel::onFolderSelected })
 
+    SettingsContent(
+        state = uiState,
+        indexedTracks = (tracksState as? TracksUiState.Ready)?.totalTracks ?: 0,
+        normalization = isVolumeNormalizationEnabled,
+        startupAnimation = startupAnimation,
+        onNormalizationChange = viewModel::setVolumeNormalizationEnabled,
+        onStartupChange = viewModel::setStartupAnimationEnabled,
+        selectFolder = selectFolder,
+        clearFolder = viewModel::onClearFolder,
+        rescan = viewModel::rescanCurrentFolder,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun SettingsContent(
+    state: LibraryUiState,
+    indexedTracks: Int,
+    normalization: Boolean,
+    startupAnimation: Boolean,
+    onNormalizationChange: (Boolean) -> Unit,
+    onStartupChange: (Boolean) -> Unit,
+    selectFolder: () -> Unit,
+    clearFolder: () -> Unit,
+    rescan: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
+        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            text = "Settings",
-            style = MaterialTheme.typography.headlineSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-
-        Text(
-            text = "Music folder, audio playback, and library",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth()
-                .toggleable(
-                    value = startupAnimation,
-                    role = Role.Switch,
-                    onValueChange = viewModel::setStartupAnimationEnabled,
-                )
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Startup animation", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Turn off to open the app faster",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text(
+                text = "Settings",
+                modifier = Modifier.semantics { heading() },
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.onSurface,
+            )
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer),
+            ) {
+                SettingSwitch(
+                    title = "Volume normalization",
+                    description = "Use loudness tags to keep track volume consistent.",
+                    checked = normalization,
+                    onCheckedChange = onNormalizationChange,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    color = colors.onSurface.copy(alpha = 0.1f),
+                )
+                SettingSwitch(
+                    title = "Startup animation",
+                    description = "Show the animated logo when the app opens.",
+                    checked = startupAnimation,
+                    onCheckedChange = onStartupChange,
                 )
             }
-            Switch(checked = startupAnimation, onCheckedChange = null)
-        }
 
-        Box(modifier = Modifier.weight(1f)) {
-            when (val state = uiState) {
-                is LibraryUiState.Loading -> LibraryScanStatus()
-
-                is LibraryUiState.NoFolderSelected -> FolderSelectionContent(
-                    onSelectFolderClicked = selectFolder,
-                )
-
-                is LibraryUiState.FolderAccessRevoked -> FolderSelectionContent(
-                    isAccessRevoked = true,
-                    folderDisplayName = state.displayName,
-                    onSelectFolderClicked = selectFolder,
-                    onClearFolderClicked = onClearFolder,
-                )
-
-                is LibraryUiState.Ready -> if (state.isScanning) {
-                    LibraryScanStatus(folderName = state.folder.displayName)
-                } else Column(
-                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                ) {
-                    FolderCard(
-                        state = state,
-                        onChangeFolderClicked = selectFolder,
-                        onRescanClicked = onRescan,
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    AudioSettingsCard(
-                        isVolumeNormalizationEnabled = isVolumeNormalizationEnabled,
-                        onVolumeNormalizationChanged = onVolumeNormalizationChanged,
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    LibraryCard(
-                        state = state,
-                        indexedTracks = (tracksState as? TracksUiState.Ready)?.totalTracks ?: 0,
-                    )
-                }
+            FolderCard(state, selectFolder, clearFolder, rescan)
+            if (state is LibraryUiState.Ready && !state.isScanning) {
+                LibraryCard(state, indexedTracks)
             }
         }
     }
 }
 
 @Composable
-private fun AudioSettingsCard(
-    isVolumeNormalizationEnabled: Boolean,
-    onVolumeNormalizationChanged: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
+private fun SettingSwitch(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-
-    SettingsCard(
-        icon = Icons.Rounded.GraphicEq,
-        title = "Audio",
-        modifier = modifier,
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Volume normalization",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onSurface,
-                )
-                Text(
-                    text = "Balance playback volume using loudness tags",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
-
-            Switch(
-                checked = isVolumeNormalizationEnabled,
-                onCheckedChange = onVolumeNormalizationChanged,
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
 @Composable
 private fun FolderCard(
-    state: LibraryUiState.Ready,
-    onChangeFolderClicked: () -> Unit,
-    onRescanClicked: () -> Unit,
-    modifier: Modifier = Modifier,
+    state: LibraryUiState,
+    selectFolder: () -> Unit,
+    clearFolder: () -> Unit,
+    rescan: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-
-    SettingsCard(
-        icon = Icons.Rounded.Folder,
-        title = "Music folder",
-        modifier = modifier,
-    ) {
+    SettingsCard(icon = Icons.Rounded.Folder, title = "Music folder") {
+        val ready = state as? LibraryUiState.Ready
+        val revoked = state as? LibraryUiState.FolderAccessRevoked
+        val name = ready?.folder?.displayName ?: revoked?.displayName
+        if (name != null) {
+            Text(
+                text = name,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+        }
         Text(
-            text = state.folder.displayName,
-            style = MaterialTheme.typography.titleMedium,
-            color = colors.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            text = when (state) {
+                LibraryUiState.Loading -> "Checking folder access…"
+                LibraryUiState.NoFolderSelected -> "Choose the folder that contains your music."
+                is LibraryUiState.FolderAccessRevoked -> "Access lost. Choose the folder again to restore your library."
+                is LibraryUiState.Ready -> if (state.isScanning) "Scanning music folder…" else folderStatusLine(state)
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (revoked != null || ready?.failure != null) colors.error else colors.onSurfaceVariant,
         )
-
-        Text(
-            text = folderStatusLine(state),
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant,
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
-                onClick = onRescanClicked,
+        Spacer(Modifier.height(16.dp))
+        if (state is LibraryUiState.Loading || ready?.isScanning == true) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Rescan")
-            }
-
-            OutlinedButton(
-                onClick = onChangeFolderClicked,
-            ) {
-                Text("Change folder")
+                if (ready != null) {
+                    Button(onClick = rescan) { Text("Rescan") }
+                    OutlinedButton(onClick = selectFolder) { Text("Change folder") }
+                } else {
+                    Button(onClick = selectFolder) {
+                        Text(if (revoked != null) "Choose Folder Again" else "Select Folder")
+                    }
+                    if (revoked != null) {
+                        OutlinedButton(onClick = clearFolder) { Text("Clear Selection") }
+                    }
+                }
             }
         }
     }
@@ -266,24 +247,26 @@ private fun LibraryCard(
             scan.warnings.forEach { warning ->
                 Text(
                     text = warning,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
             }
         }
 
         persistence?.let { change ->
-            StatLine(
-                label = "Last update",
-                value = "${change.added} new · ${change.updated} updated · ${change.removed} removed",
+            Spacer(Modifier.height(12.dp))
+            Text("Last update", style = MaterialTheme.typography.labelLarge)
+            Text(
+                style = MaterialTheme.typography.bodyMedium,
+                text = "${change.added} new · ${change.updated} updated · ${change.removed} removed",
             )
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         Text(
-            text = "The library index and playback preferences stay out of cloud backup. " +
-                "Android can transfer them during device setup. Folder access may need to be granted again.",
+            text = "Android can transfer your library index and settings during device setup. " +
+                "They’re excluded from cloud backups. You may need to grant folder access again.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
         )
@@ -307,7 +290,7 @@ private fun SettingsCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(20.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -320,7 +303,8 @@ private fun SettingsCard(
 
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.onSurfaceVariant,
                 )
@@ -342,19 +326,20 @@ private fun StatLine(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp),
+            .padding(vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
         )
 
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
         )
@@ -367,5 +352,26 @@ private fun folderStatusLine(state: LibraryUiState.Ready): String {
         failure != null -> "Last scan failed: ${failure.message}"
         state.scanSummary != null -> "Folder indexed and up to date"
         else -> "Folder ready"
+    }
+}
+
+@Preview(widthDp = 390, heightDp = 820)
+@Preview(widthDp = 320, heightDp = 760, fontScale = 1.4f)
+@Composable
+private fun SettingsPreview() {
+    DoReMeDoReDoTheme {
+        Surface {
+            SettingsContent(
+                state = LibraryUiState.Ready(SelectedFolder("preview", "Music")),
+                indexedTracks = 1248,
+                normalization = true,
+                startupAnimation = false,
+                onNormalizationChange = {},
+                onStartupChange = {},
+                selectFolder = {},
+                clearFolder = {},
+                rescan = {},
+            )
+        }
     }
 }
