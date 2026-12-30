@@ -1,5 +1,10 @@
 package com.example.musicplayer.presentation.player
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -12,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -51,17 +57,25 @@ class NowPlayingContentTest {
     private fun setContent(
         state: PlayerUiState?,
         progress: PlaybackProgress? = progressState(),
+        nextTrack: PlayerUiState? = null,
     ) {
         composeRule.setContent {
+            var current by remember { mutableStateOf(state) }
             DoReMeDoReDoTheme {
                 NowPlayingContent(
-                    state = state,
+                    state = current,
                     progress = { progress },
                     onBackClicked = { backCount++ },
                     onOpenQueue = { queueCount++ },
                     onTogglePlayPause = { togglePlayPauseCount++ },
-                    onNext = { nextCount++ },
-                    onPrevious = { previousCount++ },
+                    onNext = {
+                        nextCount++
+                        if (nextTrack != null) current = nextTrack
+                    },
+                    onPrevious = {
+                        previousCount++
+                        current = state
+                    },
                     onToggleShuffle = { shuffleCount++ },
                     onCycleRepeatMode = { repeatCount++ },
                     onSeekTo = { seekedTo = it },
@@ -208,13 +222,33 @@ class NowPlayingContentTest {
 
     @Test
     fun swipingTheArtworkChangesTrack() {
-        setContent(state())
+        val next = state(trackUri = "content://music/track-2").copy(title = "Encore")
+        setContent(state(), nextTrack = next)
 
         composeRule.onNodeWithText("S").performTouchInput { swipeLeft() }
-        composeRule.onNodeWithText("S").performTouchInput { swipeRight() }
+        composeRule.onNodeWithText("E").assertIsDisplayed()
+        composeRule.onNodeWithText("S").assertDoesNotExist()
+
+        composeRule.onNodeWithText("E").performTouchInput { swipeRight() }
+        composeRule.onNodeWithText("S").assertIsDisplayed()
+        composeRule.onNodeWithText("E").assertDoesNotExist()
 
         assertEquals(1, nextCount)
         assertEquals(1, previousCount)
+    }
+
+    @Test
+    fun shortSwipeKeepsTheTrackAndRestoresTheArtworkClick() {
+        setContent(state(albumId = "album-42"))
+
+        composeRule.onNodeWithText("S").performTouchInput {
+            swipe(center, center - Offset(24f, 0f))
+        }
+        composeRule.onNodeWithText("S").performClick()
+
+        assertEquals(0, nextCount)
+        assertEquals(0, previousCount)
+        assertEquals("album-42", openedAlbum)
     }
 
     private fun state(

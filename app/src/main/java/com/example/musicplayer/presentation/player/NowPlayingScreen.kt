@@ -1,5 +1,7 @@
 package com.example.musicplayer.presentation.player
 
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -48,13 +50,20 @@ import androidx.compose.runtime.key
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -195,56 +204,16 @@ fun NowPlayingContent(
                 extractAudioFormat(state.trackUri, state.title)
             }
 
-            // Now Playing is the only surface that draws the cover large enough
-            // to need the full-resolution variant; lists and the notification
-            // keep using the small thumbnail. The fallback covers libraries
-            // indexed before the full variant existed.
-            val displayArtworkUri = state.fullArtworkUri ?: state.artworkUri
-
-            // The artwork takes whatever vertical space is left, so a short
-            // window shrinks the image instead of pushing controls off screen.
-            // Horizontal swipes switch tracks, and a tap opens the album.
-            val swipeThresholdPx = with(LocalDensity.current) { 64.dp.toPx() }
-            var dragOffset by remember(state.trackUri, state.occurrence) { mutableFloatStateOf(0f) }
-            Box(
+            // Compact windows reduce the cover height so controls stay reachable.
+            SwipeableTrackArtwork(
+                state = state,
+                onNext = onNext,
+                onPrevious = onPrevious,
+                onOpenAlbum = onOpenAlbum,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (scrollControls) Modifier.height(160.dp) else Modifier.weight(1f))
-                    .pointerInput(state.trackUri, state.occurrence) {
-                        detectHorizontalDragGestures(
-                            onDragCancel = { dragOffset = 0f },
-                            onDragEnd = {
-                                val offset = dragOffset
-                                dragOffset = 0f
-                                when {
-                                    offset <= -swipeThresholdPx -> onNext()
-                                    offset >= swipeThresholdPx -> onPrevious()
-                                }
-                            },
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                dragOffset = (dragOffset + dragAmount)
-                                    .coerceIn(-swipeThresholdPx * 2, swipeThresholdPx * 2)
-                            },
-                        )
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                ArtworkImage(
-                    artworkUri = displayArtworkUri,
-                    title = state.title,
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(1f)
-                        .graphicsLayer { translationX = dragOffset }
-                        .clickable(
-                            onClickLabel = "Open album",
-                            onClick = { onOpenAlbum(state.albumGroupingKey) },
-                        ),
-                    cornerRadius = 14.dp,
-                    textStyle = MaterialTheme.typography.displayMedium,
-                )
-            }
+                    .then(if (scrollControls) Modifier.height(160.dp) else Modifier.weight(1f)),
+            )
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -354,6 +323,120 @@ fun NowPlayingContent(
             }
         }
     }
+}
+
+@Composable
+private fun SwipeableTrackArtwork(
+    state: PlayerUiState,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onOpenAlbum: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scope = rememberCoroutineScope()
+    val currentState by rememberUpdatedState(state)
+    val next by rememberUpdatedState(onNext)
+    val previous by rememberUpdatedState(onPrevious)
+    var offset by remember { mutableFloatStateOf(0f) }
+    var settling by remember { mutableStateOf(false) }
+    var outgoing by remember { mutableStateOf<PlayerUiState?>(null) }
+    var exitOffset by remember { mutableStateOf<Float?>(null) }
+
+    fun settleArtwork(swipe: Float, width: Float, startTrack: PlayerUiState) {
+        if (settling) return
+        settling = true
+        if (swipe != 0f) outgoing = startTrack
+
+        scope.launch {
+            try {
+                if (swipe != 0f) {
+                    if (swipe < 0f) next() else previous()
+
+                    // Previous can restart the current track. Move to a second
+                    // cover only once the player reports a different occurrence.
+                    val changed = withTimeoutOrNull(200L) {
+                        snapshotFlow {
+                            currentState.trackUri != startTrack.trackUri ||
+                                currentState.occurrence != startTrack.occurrence
+                        }.first { it }
+                    } == true
+                    if (changed) exitOffset = if (swipe < 0f) -width else width
+                }
+
+                animate(
+                    initialValue = offset,
+                    targetValue = exitOffset ?: 0f,
+                    animationSpec = tween(durationMillis = 220),
+                ) { value, _ -> offset = value }
+            } finally {
+                offset = 0f
+                exitOffset = null
+                outgoing = null
+                settling = false
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .clipToBounds()
+            .pointerInput(Unit) {
+                val threshold = 64.dp.toPx()
+                var startTrack = currentState
+                detectHorizontalDragGestures(
+                    onDragStart = { startTrack = currentState },
+                    onDragCancel = { settleArtwork(0f, size.width.toFloat(), startTrack) },
+                    onDragEnd = {
+                        val sameTrack = startTrack.trackUri == currentState.trackUri &&
+                            startTrack.occurrence == currentState.occurrence
+                        val swipe = offset.takeIf { sameTrack && abs(it) >= threshold } ?: 0f
+                        settleArtwork(swipe, size.width.toFloat(), startTrack)
+                    },
+                    onHorizontalDrag = { _, amount ->
+                        if (!settling) {
+                            val limit = size.width.toFloat() / 2f
+                            offset = (offset + amount).coerceIn(-limit, limit)
+                        }
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val travel = exitOffset
+        val leaving = outgoing
+        // Keep the existing Coil painter composed while its cover slides out.
+        val covers = when {
+            leaving == null -> listOf(state)
+            travel == null -> listOf(leaving)
+            else -> listOf(leaving, state)
+        }
+        covers.forEachIndexed { index, cover ->
+            key(cover.trackUri, cover.occurrence) {
+                val entryOffset = if (index == 0) 0f else travel ?: 0f
+                TrackArtwork(
+                    state = cover,
+                    modifier = Modifier
+                        .graphicsLayer { translationX = offset - entryOffset }
+                        .clickable(
+                            enabled = !settling,
+                            onClickLabel = "Open album",
+                            onClick = { onOpenAlbum(cover.albumGroupingKey) },
+                        ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackArtwork(state: PlayerUiState, modifier: Modifier = Modifier) {
+    ArtworkImage(
+        artworkUri = state.fullArtworkUri ?: state.artworkUri,
+        title = state.title,
+        modifier = Modifier.fillMaxHeight().aspectRatio(1f).then(modifier),
+        cornerRadius = 14.dp,
+        textStyle = MaterialTheme.typography.displayMedium,
+    )
 }
 
 /**
