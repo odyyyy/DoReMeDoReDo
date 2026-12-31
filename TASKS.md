@@ -3238,3 +3238,11 @@ Remove the stutter and flash that occurred only when returning from the playback
 - Show a small cover beside metadata, exact duration and Play Album in compact mode. Reuse library rows and keep truncated titles tappable.
 - IDE inspections only. Build, tests and visual verification skipped.
 - Captured and verified the README album screenshot in large cover mode with the Low Water demo album on API 37.
+
+## Task 122 — Prepare GitHub release documentation and wrapper permissions
+
+**Status:** DONE
+
+- Link to the latest GitHub release and document APK installation, updates, album layouts, full titles and the Gradle JDK.
+- Set the Git mode of gradlew to 100755 without changing the script.
+- Confirmed the release application ID and compared Gradle's signing certificate SHA-256 with the previous release APK. Both match. No app runs or tests requested.
