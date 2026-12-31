@@ -96,7 +96,13 @@ internal fun AlbumScreen(
     ) {
         Spacer(modifier = Modifier.height(8.dp))
 
-        TopBar(onBackClicked = onBackClicked)
+        IconButton(onClick = onBackClicked) {
+            Icon(
+                imageVector = Icons.Rounded.ArrowBack,
+                contentDescription = "Back",
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
 
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -186,33 +192,6 @@ internal fun AlbumScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun TopBar(
-    onBackClicked: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onBackClicked) {
-            Icon(
-                imageVector = Icons.Rounded.ArrowBack,
-                contentDescription = "Back",
-                tint = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        Text(
-            text = "Album",
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
     }
 }
 

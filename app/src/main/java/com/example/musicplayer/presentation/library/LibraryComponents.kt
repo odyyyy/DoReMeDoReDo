@@ -1,8 +1,10 @@
 package com.example.musicplayer.presentation.library
 
+import com.example.musicplayer.navigation.TopLevelDestination
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -83,7 +85,7 @@ private val ExplicitSortOptions = listOf(
  */
 @Composable
 fun LibraryTopBar(
-    title: String,
+    destination: TopLevelDestination,
     countLabel: String?,
     queueSize: () -> Int,
     onOpenQueue: () -> Unit,
@@ -100,11 +102,8 @@ fun LibraryTopBar(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                color = colors.onSurface,
+            MainScreenTitle(
+                destination = destination,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
             if (countLabel != null) {
@@ -131,6 +130,29 @@ fun LibraryTopBar(
         QueueShortcut(
             queueSize = queueSize,
             onOpenQueue = onOpenQueue,
+        )
+    }
+}
+
+@Composable
+internal fun MainScreenTitle(destination: TopLevelDestination, modifier: Modifier = Modifier) {
+    Row(
+        // Match the queue button on Tracks and Albums, including on Settings.
+        modifier = modifier.heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = destination.icon,
+            contentDescription = null,
+            modifier = Modifier.size(32.dp),
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            text = destination.label,
+            style = MaterialTheme.typography.headlineLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }

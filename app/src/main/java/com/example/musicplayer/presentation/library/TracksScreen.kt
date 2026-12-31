@@ -1,5 +1,7 @@
 package com.example.musicplayer.presentation.library
 
+import com.example.musicplayer.navigation.TopLevelDestination
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -115,7 +117,7 @@ fun TracksScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             LibraryTopBar(
-                title = "Tracks",
+                destination = TopLevelDestination.TRACKS,
                 countLabel = countLabel,
                 queueSize = { queueSize.value },
                 onOpenQueue = onOpenQueue,

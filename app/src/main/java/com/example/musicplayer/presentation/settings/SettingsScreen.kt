@@ -2,6 +2,7 @@ package com.example.musicplayer.presentation.settings
 
 import androidx.compose.foundation.selection.toggleable
 import com.example.musicplayer.BuildConfig
+import com.example.musicplayer.navigation.TopLevelDestination
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Animation
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.example.musicplayer.presentation.library.MainScreenTitle
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -100,12 +105,9 @@ private fun SettingsContent(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Settings",
-                    modifier = Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onSurface,
+                MainScreenTitle(
+                    destination = TopLevelDestination.SETTINGS,
+                    modifier = Modifier.semantics(mergeDescendants = true) { heading() },
                 )
                 Text(
                     text = "Version ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}",
@@ -119,6 +121,7 @@ private fun SettingsContent(
                 colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer),
             ) {
                 SettingSwitch(
+                    icon = Icons.Rounded.GraphicEq,
                     title = "Volume normalization",
                     description = "Use loudness tags to keep track volume consistent.",
                     checked = normalization,
@@ -129,6 +132,7 @@ private fun SettingsContent(
                     color = colors.onSurface.copy(alpha = 0.1f),
                 )
                 SettingSwitch(
+                    icon = Icons.Rounded.Animation,
                     title = "Startup animation",
                     description = "Show the animated logo when the app opens.",
                     checked = startupAnimation,
@@ -146,6 +150,7 @@ private fun SettingsContent(
 
 @Composable
 private fun SettingSwitch(
+    icon: ImageVector,
     title: String,
     description: String,
     checked: Boolean,
@@ -162,11 +167,17 @@ private fun SettingSwitch(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
             Text(
                 text = description,
                 style = MaterialTheme.typography.bodyMedium,

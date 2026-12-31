@@ -195,7 +195,13 @@ fun NowPlayingContent(
                 }
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            NowPlayingHeader(onBackClicked = onBackClicked)
+            IconButton(onClick = onBackClicked) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -464,33 +470,6 @@ private fun TrackFormatBadge(
             fontWeight = FontWeight.Bold,
             color = colors.primary,
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-        )
-    }
-}
-
-@Composable
-private fun NowPlayingHeader(
-    onBackClicked: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onBackClicked) {
-            Icon(
-                imageVector = Icons.Rounded.ArrowBack,
-                contentDescription = "Back",
-                tint = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        Text(
-            text = "Now Playing",
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }
