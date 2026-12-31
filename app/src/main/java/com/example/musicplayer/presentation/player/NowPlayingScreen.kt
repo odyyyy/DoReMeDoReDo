@@ -4,7 +4,11 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
@@ -64,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -165,10 +170,29 @@ fun NowPlayingContent(
             ),
         )
 
+        val scrollState = rememberScrollState()
+        val navigateBack by rememberUpdatedState(onBackClicked)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (scrollControls) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .then(if (scrollControls) Modifier.verticalScroll(scrollState) else Modifier)
+                .pointerInput(scrollControls) {
+                    val threshold = 64.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        // A swipe that reveals more controls must never dismiss the player.
+                        if (scrollControls && scrollState.canScrollForward) return@awaitEachGesture
+                        val drag = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
+                            if (over < 0f) change.consume()
+                        } ?: return@awaitEachGesture
+                        var distance = down.position.y - drag.position.y
+                        val completed = verticalDrag(drag.id) { change ->
+                            distance -= change.positionChange().y
+                            change.consume()
+                        }
+                        if (completed && distance >= threshold) navigateBack()
+                    }
+                }
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             NowPlayingHeader(onBackClicked = onBackClicked)

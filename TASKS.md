@@ -3052,3 +3052,24 @@ Remove the stutter and flash that occurred only when returning from the playback
 - Add large, standard, compact, covers-only and list views beside album search.
 - Spread to fit more columns and pinch inward to enlarge cards, one step per gesture.
 - Debug assembly and unit tests passed, including grid sizing and mode transitions. Visual and touch behavior remain unverified.
+
+## Task 97 — Smooth album opening from the library
+
+**Status:** Implemented
+
+- Keep the 340 ms full-width slide. Start at rest and lower peak speed by about 20% for the album and library parallax. Hold the transparent HOME entry without animating it separately.
+- Debug app and Android test assemblies and debug unit tests passed. Visual smoothness and frame timing remain unverified.
+
+## Task 98 — Match album opening to track playback
+
+**Status:** Implemented
+
+- Supersede Task 97's full-width library slide with the same entrance as Now Playing (300 ms over 20% of the width, 200 ms fade). Match the library movement too. Keep transitions from playback, Queue and Back unchanged.
+- Debug app and Android test assemblies and debug unit tests passed. Visual timing remains unverified.
+
+## Task 99 — Swipe up to leave Now Playing
+
+**Status:** Implemented
+
+- Invoke the existing Back action on release after an upward swipe of at least 64 dp. Give scrolling priority when more controls are below the viewport.
+- Added a Compose test for upward, short and downward gestures. Debug app and Android test assemblies and debug unit tests passed. The UI test was compiled only.

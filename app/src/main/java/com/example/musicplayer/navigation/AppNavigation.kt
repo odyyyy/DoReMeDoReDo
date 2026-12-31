@@ -378,8 +378,12 @@ fun AppNavigation(
                 animationSpec = tween(
                     // Popping back to the home screen follows the shorter pop
                     // transition; pushing a detail screen keeps the push timing.
-                    durationMillis = if (onHome) POP_SLIDE_MS else pushSlideMillis(currentRoute),
-                    easing = if (isTrackList(currentRoute)) ListSlideEasing else FastOutSlowInEasing,
+                    durationMillis = when (currentRoute) {
+                        Routes.HOME -> POP_SLIDE_MS
+                        Routes.QUEUE -> LIST_SLIDE_MS
+                        else -> NAVIGATION_SLIDE_MS
+                    },
+                    easing = if (currentRoute == Routes.QUEUE) ListSlideEasing else FastOutSlowInEasing,
                 ),
                 label = "tabHostShift",
             )
@@ -410,7 +414,10 @@ fun AppNavigation(
                 // The list slides over the outgoing surface. HOME is transparent,
                 // so the retained tabs supply its background motion.
                 enterTransition = {
-                    if (isTrackList(targetState.destination.route)) {
+                    val fullSlide = targetState.destination.route == Routes.QUEUE ||
+                        (targetState.destination.route == Routes.ALBUM_DETAIL &&
+                            initialState.destination.route != Routes.HOME)
+                    if (fullSlide) {
                         slideInHorizontally(
                             animationSpec = tween(LIST_SLIDE_MS, easing = ListSlideEasing),
                             initialOffsetX = { width -> width },
@@ -422,7 +429,12 @@ fun AppNavigation(
                     }
                 },
                 exitTransition = {
-                    if (isTrackList(targetState.destination.route)) {
+                    // HOME is empty. The retained library layer already handles the parallax.
+                    if (initialState.destination.route == Routes.HOME &&
+                        targetState.destination.route == Routes.ALBUM_DETAIL
+                    ) {
+                        ExitTransition.KeepUntilTransitionsFinished
+                    } else if (isTrackList(targetState.destination.route)) {
                         slideOutHorizontally(
                             animationSpec = tween(LIST_SLIDE_MS, easing = ListSlideEasing),
                             targetOffsetX = { width -> -width / NAVIGATION_SLIDE_FRACTION },
@@ -880,13 +892,13 @@ private fun navigationExit(
 
 // Match both halves of a push, including the retained tabs and the album overlay.
 private const val LIST_SLIDE_MS = 340
+
 // Spread full-width travel over more frames, with a gradual stop at the edge.
 private val ListSlideEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
 
 private fun isTrackList(route: String?) = route == Routes.ALBUM_DETAIL || route == Routes.QUEUE
 
-private fun pushSlideMillis(route: String?) =
-    if (isTrackList(route)) LIST_SLIDE_MS else NAVIGATION_SLIDE_MS
+
 
 /** Duration of the horizontal screen slide used for push navigation. */
 private const val NAVIGATION_SLIDE_MS = 300

@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeLeft
@@ -234,6 +235,25 @@ class NowPlayingContentTest {
         composeRule.onNodeWithText("Album").performClick()
 
         assertEquals("album-42", openedAlbum)
+    }
+
+    @Test
+    fun swipeUpGoesBackOnceWithoutChangingTrack() {
+        setContent(state())
+
+        composeRule.onRoot().performTouchInput {
+            swipe(center, center - Offset(0f, 24f))
+            swipe(center, center + Offset(0f, height * 0.3f))
+        }
+        composeRule.runOnIdle { assertEquals(0, backCount) }
+        composeRule.onRoot().performTouchInput {
+            swipe(center, center - Offset(0f, height * 0.4f))
+        }
+        composeRule.runOnIdle {
+            assertEquals(1, backCount)
+            assertEquals(0, nextCount)
+            assertEquals(0, previousCount)
+        }
     }
 
     @Test
