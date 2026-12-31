@@ -3080,3 +3080,82 @@ Remove the stutter and flash that occurred only when returning from the playback
 
 - Match the current media ID to the tapped track URI in Tracks and Album Details. Toggle playback without replacing the queue or losing the position. Keep Play Album and other row selections unchanged.
 - Debug app and Android test assemblies and debug unit tests passed. The new cross-list playback instrumentation test was compiled only.
+
+## Task 101 — Integrate playback progress into the mini-player background
+
+**Status:** Implemented
+
+- Replace the top progress line and divider with a full-height animated highlight over the cover gradient. Keep the controls above it and omit the overlay for unknown durations.
+- Preserve progress semantics and check the overlay height in the Compose test.
+- Debug app and Android test assemblies and debug unit tests passed. The UI test was compiled only.
+
+## Task 102 — Smooth mini-player progress
+
+**Status:** Implemented
+
+- Match the playback animation to the 500 ms position updates and soften the moving edge over 6 dp.
+- Reset animation on playback state changes and keep the cover gradient underneath.
+- Debug app and Android test assemblies and debug unit tests passed. Motion was not visually verified.
+
+## Task 103 — Restore the sharp mini-player progress boundary
+
+**Status:** DONE
+
+- Restore the original clipped highlight while keeping the 500 ms linear animation.
+- Debug assembly and debug unit tests passed. Motion was not visually verified.
+
+## Task 104 — Main screen and settings icons
+
+**Status:** DONE
+
+- Reuse the rounded navigation icons beside Tracks, Albums and Settings titles.
+- Add matching icons for volume normalization and startup animation.
+- Debug app and Android test assemblies and debug unit tests passed. Appearance was not visually verified.
+
+## Task 105 — Align tab titles and refresh the Tracks icon
+
+**Status:** DONE
+
+- Use the rounded music library icon for Tracks in the header and navigation.
+- Match the shared title minimum height to the 48 dp queue button.
+- Debug app and Android test assemblies and debug unit tests passed. Tab switching was not visually verified.
+
+## Task 106 — Document DoReMeDoReDo in English
+
+**Status:** DONE
+
+- Add the app logo, screenshots of Albums, Tracks and Now Playing with fictional artwork, and a concise guide to playback, setup and builds.
+- Include the project license and link to it from the README.
+- Captured the screens with a temporary Compose test on API 37. Debug app and Android test assemblies and debug unit tests passed after removing the capture code.
+
+## Task 107 — Switch to GPL-3.0-only
+
+**Status:** DONE
+
+- Replace LICENSE with the official GNU GPL version 3 text and update the README license notice.
+
+## Task 108 — Add the album track list to the README gallery
+
+**Status:** DONE
+
+- Capture Low Water with Last Ferry highlighted on API 37 and arrange the four screenshots from library browsing to playback.
+
+## Task 109 — Standardize README list punctuation
+
+**Status:** DONE
+
+- Use colons after feature labels and omit final periods in list items
+
+## Task 110 — Refresh the README header and gallery
+
+**Status:** DONE
+
+- Center the logo, title and section links above four linked screenshots without a table
+- Add an italic caption describing the fictional albums and original cover art
+
+## Task 111 — Simplify the album and player headers
+
+**Status:** DONE
+
+- Keep the back buttons and remove the generic Album and Now Playing labels
+- Refresh both README screenshots using the Low Water demo album on API 37
