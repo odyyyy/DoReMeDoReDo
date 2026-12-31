@@ -1,6 +1,10 @@
 package com.example.musicplayer.presentation.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,18 +20,22 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -59,8 +67,7 @@ private val MiniPlayerHeight = 64.dp
  *   rightward swipe over the panel.
  * @param onNext Skips to the next queue item; only offered when [PlayerUiState.hasNext].
  *   Also triggered by a leftward swipe over the panel.
- * @param progress Deferred playback position. It is read by the thin progress
- *   line only, so position ticks never recompose the whole panel.
+ * @param progress Deferred playback position read only by the background overlay.
  */
 @Composable
 fun MiniPlayer(
@@ -75,15 +82,12 @@ fun MiniPlayer(
     val colors = MaterialTheme.colorScheme
     val dragOffset = remember { mutableFloatStateOf(0f) }
 
-
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .artworkGradient(uri = state.artworkUri ?: state.fullArtworkUri, compact = true),
     ) {
-        MiniPlayerProgress(progress = progress)
-
-        HorizontalDivider(thickness = 1.dp, color = colors.outlineVariant)
+        MiniPlayerProgress(progress, Modifier.matchParentSize())
 
         Row(
             modifier = Modifier
@@ -185,29 +189,35 @@ fun MiniPlayer(
     }
 }
 
-/**
- * Thin playback progress line along the top edge of the panel.
- *
- * The deferred [progress] lambda is read here instead of in [MiniPlayer], so a
- * position tick recomposes only this line.
- */
 @Composable
 private fun MiniPlayerProgress(
     progress: () -> PlaybackProgress?,
-    modifier: Modifier = Modifier,
+    modifier: Modifier,
 ) {
-    val current = progress() ?: return
-    if (current.durationMs <= 0L) return
+    val current = progress()?.takeIf { it.durationMs > 0L } ?: return
+    // Start each queue entry at its own position, even when a track repeats.
+    val played = key(current.trackUri, current.occurrence, current.isPlaying) {
+        animateFloatAsState(
+            targetValue = current.fraction,
+            // Match the controller's half-second ticks without pausing between samples.
+            animationSpec = tween(if (current.isPlaying) 500 else 120, easing = LinearEasing),
+            label = "Mini player progress",
+        )
+    }
 
-    LinearProgressIndicator(
-        progress = { current.fraction },
-        modifier = modifier
-            .fillMaxWidth()
-            .height(2.dp)
-            .semantics { contentDescription = "Playback progress" },
-        color = MaterialTheme.colorScheme.primary,
-        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        gapSize = 0.dp,
-        drawStopIndicator = {},
+    Spacer(
+        modifier
+            .semantics { contentDescription = "Playback progress" }
+            .progressSemantics(current.fraction)
+            .drawWithCache {
+                val highlight = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.15f), Color.White.copy(alpha = 0.08f)),
+                )
+                onDrawBehind {
+                    val edge = size.width * played.value
+                    clipRect(right = edge) { drawRect(highlight) }
+                    clipRect(left = edge) { drawRect(Color.Black.copy(alpha = 0.16f)) }
+                }
+            },
     )
 }
