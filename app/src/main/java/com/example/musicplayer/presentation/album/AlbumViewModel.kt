@@ -50,7 +50,11 @@ class AlbumViewModel @Inject constructor(
         )
 
     fun onTrackSelected(tracks: List<Track>, index: Int) {
-        if (index in tracks.indices) playerController.setQueue(tracks, index)
+        playerController.selectTrack(tracks, index)
+    }
+
+    fun playAlbum(tracks: List<Track>) {
+        playerController.setQueue(tracks, 0)
     }
 
     /** Appends [track] to the end of the playback queue. */

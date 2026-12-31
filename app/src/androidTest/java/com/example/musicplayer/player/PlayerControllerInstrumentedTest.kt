@@ -129,6 +129,36 @@ class PlayerControllerInstrumentedTest {
     }
 
     @Test
+    fun currentRowTogglesPlaybackAcrossListsWithoutReplacingTheQueue() = runBlocking {
+        withTimeout(CONNECT_TIMEOUT_MS) { controller.state.first { it.isConnected } }
+        val track = wavTrack("current", "Current")
+        val other = wavTrack("other", "Other")
+        controller.selectTrack(listOf(other, track), 1)
+        withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { it.isPlaying && it.queue.currentIndex == 1 }
+        }
+        controller.seekTo(10_000L)
+        withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { it.isPlaying && it.positionMs >= 10_000L }
+        }
+
+        val filtered = listOf(track.copy(title = "Updated"))
+        controller.selectTrack(filtered, 0)
+        val paused = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { !it.isPlaying && !it.isBuffering }
+        }
+        assertTrue(paused.positionMs >= 10_000L)
+        assertEquals(2, paused.queue.size)
+        controller.selectTrack(filtered, 0)
+        val resumed = withTimeout(PLAYBACK_TIMEOUT_MS) {
+            controller.state.first { it.isPlaying }
+        }
+        assertTrue(resumed.positionMs >= paused.positionMs)
+        assertEquals(1, resumed.queue.currentIndex)
+        assertEquals(2, resumed.queue.size)
+    }
+
+    @Test
     fun seekTracksThePlayerClockWhilePlayingAndPaused() = runBlocking {
         withTimeout(CONNECT_TIMEOUT_MS) { controller.state.first { it.isConnected } }
         // The WAV is 30 s. Stale library metadata must not limit the seek range.

@@ -64,7 +64,7 @@ import kotlinx.coroutines.flow.StateFlow
  * Album Details screen displaying an album's artwork, metadata, play action, and
  * its track list.
  *
- * Selecting any track starts playback with this album's track list as the queue.
+ * Selecting another track starts an album queue. The current row toggles playback.
  */
 @Composable
 internal fun AlbumScreen(
@@ -145,7 +145,7 @@ internal fun AlbumScreen(
                     AlbumHeader(
                         album = state.album,
                         totalDurationMs = state.totalDurationMs,
-                        onPlayClicked = { onTrackSelected(state.tracks, 0) },
+                        onPlayClicked = { viewModel.playAlbum(state.tracks) },
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))

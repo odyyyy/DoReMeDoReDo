@@ -254,6 +254,13 @@ class PlayerController @Inject constructor(
         replaceQueue(tracks, startIndex, shuffled = false)
     }
 
+    /** Row taps toggle the current item even when the displayed list differs from the queue. */
+    fun selectTrack(tracks: List<Track>, index: Int) {
+        if (index in tracks.indices) {
+            replaceQueue(tracks, index, shuffled = false, toggleCurrent = true)
+        }
+    }
+
     fun playShuffled(tracks: List<Track>) {
         replaceQueue(tracks, 0, shuffled = true)
     }
@@ -284,7 +291,12 @@ class PlayerController @Inject constructor(
         commands.clear()
     }
 
-    private fun replaceQueue(tracks: List<Track>, startIndex: Int, shuffled: Boolean) {
+    private fun replaceQueue(
+        tracks: List<Track>,
+        startIndex: Int,
+        shuffled: Boolean,
+        toggleCurrent: Boolean = false,
+    ) {
         if (tracks.isEmpty()) return
         scope.launch {
             lastError = null
@@ -293,6 +305,11 @@ class PlayerController @Inject constructor(
             discard(afterBuild)
             if (pendingCommands.any { it.replacesQueue }) discard(pendingCommands)
             val index = startIndex.coerceIn(0, tracks.lastIndex)
+            // Cancel obsolete queue builds first so they cannot override this tap.
+            if (toggleCurrent && controller?.currentMediaItem?.mediaId == tracks[index].uri) {
+                togglePlayPause()
+                return@launch
+            }
             if (tracks.size <= SYNCHRONOUS_QUEUE_BUILD_LIMIT) {
                 val order = if (shuffled) shuffledPlaybackQueue(tracks) else tracks
                 applyQueue(order.map { it.toMediaItem() }, index)

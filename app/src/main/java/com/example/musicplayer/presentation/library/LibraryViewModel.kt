@@ -345,17 +345,14 @@ class LibraryViewModel @Inject constructor(
     }
 
     /**
-     * Starts playback from the track at [index] of the currently displayed,
-     * filtered and sorted list, which becomes the player queue, per the queue
-     * rules in [PlayerController.setQueue].
+     * Toggles the current track or starts a new queue from the displayed list.
      *
      * The index comes straight from the list, so tapping a row in a 10,000-track
      * library does not search the list for the tapped track.
      */
     fun onTrackSelected(index: Int) {
         val state = _tracksUiState.value as? TracksUiState.Ready ?: return
-        if (index !in state.tracks.indices) return
-        playerController.setQueue(state.tracks, index)
+        playerController.selectTrack(state.tracks, index)
     }
 
     /**

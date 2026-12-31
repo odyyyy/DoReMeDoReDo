@@ -3073,3 +3073,10 @@ Remove the stutter and flash that occurred only when returning from the playback
 
 - Invoke the existing Back action on release after an upward swipe of at least 64 dp. Give scrolling priority when more controls are below the viewport.
 - Added a Compose test for upward, short and downward gestures. Debug app and Android test assemblies and debug unit tests passed. The UI test was compiled only.
+
+## Task 100 — Toggle playback from the current track row
+
+**Status:** Implemented
+
+- Match the current media ID to the tapped track URI in Tracks and Album Details. Toggle playback without replacing the queue or losing the position. Keep Play Album and other row selections unchanged.
+- Debug app and Android test assemblies and debug unit tests passed. The new cross-list playback instrumentation test was compiled only.
