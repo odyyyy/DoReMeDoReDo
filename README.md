@@ -71,6 +71,8 @@ For signing and release builds, see the [release checklist](RELEASE_CHECKLIST.md
 
 Include your Android version, the steps to reproduce the problem, and what you expected to happen. For playback issues, include the file format and whether the album uses a CUE sheet.
 
-## License
+## Privacy and licenses
+
+Read the [privacy policy](PRIVACY.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 DoReMeDoReDo is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`). Third-party dependencies retain their own licenses.

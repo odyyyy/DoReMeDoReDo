@@ -1,4 +1,5 @@
 import java.util.Properties
+import javax.inject.Inject
 
 plugins {
     alias(libs.plugins.android.application)
@@ -7,14 +8,42 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
-// Release signing is supplied by an untracked keystore.properties at the
-// repository root (see RELEASE_CHECKLIST.md). Without it the release variant
-// still builds, but its APK/AAB stay unsigned.
-val keystorePropertiesFile = rootProject.file("keystore.properties")
+// Never fall back to the legacy test key. Without production credentials
+// the release artifacts are unsigned (see RELEASE_CHECKLIST.md).
+val keystorePropertiesFile = rootProject.file(".signing/production.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.isFile) {
         keystorePropertiesFile.inputStream().use { load(it) }
     }
+}
+
+abstract class PrepareDistributionNotices : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val documents: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @get:Inject
+    abstract val fileSystem: FileSystemOperations
+
+    @TaskAction
+    fun prepare() {
+        fileSystem.sync {
+            from(documents)
+            into(outputDirectory)
+        }
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val notices = tasks.register<PrepareDistributionNotices>(
+        "prepare${variant.name.replaceFirstChar { it.uppercase() }}DistributionNotices"
+    ) {
+        documents.from(rootProject.files("LICENSE", "THIRD_PARTY_NOTICES.md", "PRIVACY.md"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(notices, PrepareDistributionNotices::outputDirectory)
 }
 
 android {
@@ -24,11 +53,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.musicplayer"
+        applicationId = "io.github.odyyyy.doremedoredo"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 3
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -43,17 +72,17 @@ android {
             create("release") {
                 storeFile = rootProject.file(
                     requireNotNull(keystoreProperties.getProperty("storeFile")) {
-                        "keystore.properties must define storeFile"
+                        "production.properties must define storeFile"
                     },
                 )
                 storePassword = requireNotNull(keystoreProperties.getProperty("storePassword")) {
-                    "keystore.properties must define storePassword"
+                    "production.properties must define storePassword"
                 }
                 keyAlias = requireNotNull(keystoreProperties.getProperty("keyAlias")) {
-                    "keystore.properties must define keyAlias"
+                    "production.properties must define keyAlias"
                 }
                 keyPassword = requireNotNull(keystoreProperties.getProperty("keyPassword")) {
-                    "keystore.properties must define keyPassword"
+                    "production.properties must define keyPassword"
                 }
             }
         }
@@ -87,13 +116,11 @@ android {
     }
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            merges += "/META-INF/{AL2.0,LGPL2.1,LICENSE*,NOTICE*}"
             // Metadata files that are not read at runtime but are copied into
             // the APK by dependency jars (common with Kotlin/AndroidX).
             excludes += "/META-INF/DEPENDENCIES"
             excludes += "/META-INF/INDEX.LIST"
-            excludes += "/META-INF/LICENSE*"
-            excludes += "/META-INF/NOTICE*"
             excludes += "**/*.version"
         }
     }

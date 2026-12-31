@@ -1,31 +1,35 @@
 # Release Checklist
 
-Use the current verification section for release decisions. Earlier measurements are retained for comparison.
+Use the pre-publish steps for every release. Earlier measurements are retained for comparison.
 
 ## Build configuration
 
 | Setting | Value |
 | --- | --- |
-| `applicationId` | `com.example.musicplayer` |
-| `versionCode` / `versionName` | `1` / `1.0` |
+| `applicationId` | `io.github.odyyyy.doremedoredo` |
+| `versionCode` / `versionName` | `3` / `1.0.0` |
 | `minSdk` | 26 (Android 8.0) |
 | `targetSdk` / `compileSdk` | 37 |
 | Release optimization | Enabled through the AGP 9 `optimization` block; R8 + resource shrinking |
 | Custom keep rules | None. Hilt, Room, Media3, Coil, and AndroidX ship consumer rules. |
-| Signing | Optional, read from an untracked root `keystore.properties` |
+| Signing | Local production key configured in `.signing/production.properties` |
 
-Without `keystore.properties`, `assembleRelease` and `bundleRelease` still
-succeed but produce unsigned artifacts. The file is intentionally ignored by
-Git; never commit the keystore or its passwords.
+## Signing 1.0.0
 
-Expected `keystore.properties` keys:
+This ID installs separately from the original 0.0.1 and 0.0.2 package. It does not inherit library access, preferences or playback state. Keep the Kotlin namespace unchanged.
+
+Gradle ignores the old root `keystore.properties`. Without the new file, release builds are unsigned. Never publish an unsigned build or a build signed with the old test key.
+
+Create the following local file in the Git-ignored `.signing` directory. Resolve the keystore path from the project root. Keep an encrypted backup of the keystore and a separate secure copy of its credentials outside this checkout.
 
 ```properties
-storeFile=.signing/release.jks
+storeFile=.signing/production.p12
 storePassword=...
-keyAlias=...
+keyAlias=doremedoredo
 keyPassword=...
 ```
+
+For direct distribution, record the first production certificate SHA-256 fingerprint and compare it on every update. Verify the signed APK with `apksigner verify --verbose --print-certs` and the AAB with `jarsigner -verify`. Preserve the R8 mapping for each published build.
 
 ## Build commands
 
@@ -38,7 +42,7 @@ keyPassword=...
 
 `assembleRelease` and `bundleRelease` also run `lintVitalRelease` and R8.
 
-## Current verification (2026-12-29)
+## Previous verification (2026-12-29, before the package change)
 
 - JVM suite passed with 162 tests, zero skipped and zero failed. Debug Android test APK, R8 release APK and AAB assembled. Verified the APK signature (v2), R8 mapping output and packaged permissions. Signing identity for distribution still requires release-owner verification.
 - The final API 37 run passed all 133 instrumented tests, including all four Room migration cases, short-window layouts and queue accessibility semantics. Both folder access tests passed ten further runs. The position-write and revalidation scenario took 380–412 ms across those ten runs. Early runs exposed shared Media3 state in the test fixture and an artwork refresh race when Media3 republished an equivalent queue. Both fixes were included in the final run.
@@ -82,8 +86,8 @@ Each populated series ran ten cold starts and ten Home returns. Return PID staye
 Use the same minified APK and ART compilation mode per API. Record build ID, API, emulator profile, font scale, library size and saved session. Use a separate fixture for each run. Do not clear the user's library.
 
 1. Prepare empty, 5,000 and 10,000 row fixtures, each with and without a previously saved paused session. For an empty database with a saved session, use a stale queue fixture. Verify playback never starts on launch.
-2. On API 26 and 37 capture ten cold launches per fixture with `adb shell am start -S -W -n com.example.musicplayer/.MainActivity`. For ten warm returns use Home and launch without `-S`. Check the PID is unchanged on warm return. Record Android startup times separately from the first usable row or empty state.
-3. In a system trace enable app tracing for `com.example.musicplayer`. Compare the first Tracks visit with Tracks after visiting Albums, then repeat with Albums visible. Record from launch to the end of `Library.firstRowsDraw`. For empty results time the visible empty message separately. Compare `Library.snapshot` and `Library.albumIndex` counts and durations during a rescan with one changed track.
+2. On API 26 and 37 capture ten cold launches per fixture with `adb shell am start -S -W -n io.github.odyyyy.doremedoredo/com.example.musicplayer.MainActivity`. For ten warm returns use Home and launch without `-S`. Check the PID is unchanged on warm return. Record Android startup times separately from the first usable row or empty state.
+3. In a system trace enable app tracing for `io.github.odyyyy.doremedoredo`. Compare the first Tracks visit with Tracks after visiting Albums, then repeat with Albums visible. Record from launch to the end of `Library.firstRowsDraw`. For empty results time the visible empty message separately. Compare `Library.snapshot` and `Library.albumIndex` counts and durations during a rescan with one changed track.
 4. Type `Song 4`, record the last `Library.searchInput` to `Library.tracksReady` and `Library.firstRowsDraw` or `Library.albumsReady` and the visible album frame. Report the 300 ms debounce separately. Clear the query and verify no debounce. Record album open, queue open and Back from input to first usable frame. Verify sort, query, first visible URI and offset after return. Record median, p95 and failures by fixture.
 5. For a repeatable CPU comparison run `TracksUiStateTest.largeLibrarySearchAndAlbumIndexCosts` and read the two output lines from the JUnit XML. Each sample excludes fixture creation and debounce. Discard one warm-up, then take ten samples. These are JVM costs only.
 6. Run `SetSelectedFolderUseCaseTest` ten times per API. Preserve the five-second deadline and collect the last `FolderAccessTest` log stage on failure. Run `AppDatabaseMigrationTest` including 7→8 and 8→9 on both APIs, then install the minified APK over an older build with the same signing key and verify the library, CUE offsets and playback.
@@ -137,7 +141,7 @@ empty folders, and corrupt/truncated audio.
 
 ## Pre-publish steps
 
-1. Bump `versionCode` / `versionName` and confirm the production signing key.
+1. Confirm the application ID, release version, increasing version code and production signing key.
 2. Run the build commands above from a clean checkout.
 3. Verify the release signature with `apksigner verify --print-certs`.
 4. Install the release APK on at least one clean API 26 device and one current
@@ -166,8 +170,7 @@ empty folders, and corrupt/truncated audio.
   traversal or metadata behavior may differ.
 - **The manual dataset has 368 tracks**, not 5,000–10,000. The large-library
   target is covered by the synthetic 10,000-row database performance test.
-- **The release artifact is signed with a local self-signed test key**, not a
-  production or Play App Signing key.
+- Earlier verification used a local test key. Its results do not verify the production certificate.
 - **No crash reporting, analytics, or telemetry** is configured; this is
   intentional and out of scope.
 - **No automated test covers actual headphone-disconnect hardware events**;
