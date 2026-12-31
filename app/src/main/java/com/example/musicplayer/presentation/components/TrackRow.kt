@@ -146,6 +146,7 @@ fun TrackRow(
     isPlaying: Boolean = false,
     onClick: () -> Unit = {},
     onPlayNext: (() -> Unit)? = null,
+    onShowTitle: ((String) -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
 ) {
     Row(
@@ -180,17 +181,30 @@ fun TrackRow(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    text = row.title,
-                    style = style.titleStyle,
-                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isCurrent) style.currentTitleColor else style.titleColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .padding(end = 6.dp),
-                )
+                val titleModifier = Modifier.weight(1f, fill = false).padding(end = 6.dp)
+                val titleWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium
+                val titleColor = if (isCurrent) style.currentTitleColor else style.titleColor
+                if (onShowTitle != null) {
+                    TruncatableTitle(
+                        onShowTitle = onShowTitle,
+                        text = row.title,
+                        style = style.titleStyle,
+                        fontWeight = titleWeight,
+                        color = titleColor,
+                        maxLines = 1,
+                        modifier = titleModifier,
+                    )
+                } else {
+                    Text(
+                        text = row.title,
+                        style = style.titleStyle,
+                        fontWeight = titleWeight,
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = titleModifier,
+                    )
+                }
 
                 Text(
                     text = row.format,
@@ -249,6 +263,38 @@ fun TrackRow(
     }
 }
 
+@Composable
+internal fun TruncatableTitle(
+    onShowTitle: (String) -> Unit,
+    text: String,
+    style: TextStyle,
+    color: Color,
+    maxLines: Int,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight? = null,
+) {
+    var truncated by remember(text) { mutableStateOf(false) }
+
+    // Leave taps to the parent track row when the title already fits.
+    val titleModifier = if (truncated) {
+        modifier.clickable(onClickLabel = "Show full title") {
+            onShowTitle(text)
+        }
+    } else {
+        modifier
+    }
+    Text(
+        text = text,
+        modifier = titleModifier,
+        style = style,
+        color = color,
+        fontWeight = fontWeight,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { truncated = it.hasVisualOverflow },
+    )
+}
+
 /** Cheap guard so the overflow menu is only composed when it has an action. */
 private fun hasQueueActions(
     onPlayNext: (() -> Unit)?,
@@ -261,7 +307,7 @@ private fun hasQueueActions(
 
 /** Compact overflow menu with per-track queue actions. */
 @Composable
-private fun TrackOverflowMenu(
+internal fun TrackOverflowMenu(
     onPlayNext: (() -> Unit)?,
     onAddToQueue: (() -> Unit)?,
     iconTint: Color,

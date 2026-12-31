@@ -3159,3 +3159,82 @@ Remove the stutter and flash that occurred only when returning from the playback
 
 - Keep the back buttons and remove the generic Album and Now Playing labels
 - Refresh both README screenshots using the Low Water demo album on API 37
+
+## Task 112 — Tint the album detail background
+
+**Status:** DONE
+
+- Reuse the player’s vertical gradient with the selected album’s artwork and a dark fallback
+- Debug assembly and debug unit tests passed. The Low Water gradient was verified on the API 37 emulator and the README album screenshot was refreshed.
+
+## Task 113 — Redesign the album detail header
+
+**Status:** DONE
+
+- Center the square cover above the album title and artist.
+- Place the track count and total duration beside a circular play button.
+- Scroll the header with the track list so the cover does not take up space while browsing tracks.
+- Debug assembly and all 173 debug unit tests passed. The layout was not visually verified.
+
+## Task 114 — Align album controls with the track list
+
+**Status:** DONE
+
+- Stack the track count and total duration at the left edge of the list and move the 56 dp play button to the right.
+- Release assembly, installation, launch and 173 debug unit tests passed. The layout was not visually verified.
+
+## Task 115 — Center album details and playback
+
+**Status:** DONE
+
+- Center the track count and duration below the artist and place a pill-shaped Play button underneath.
+- Release assembly, installation, launch and 173 debug unit tests passed. The album header was outside the visible area during inspection.
+
+## Task 116 — Refresh the album detail screen
+
+**Status:** DONE
+
+- Keep the artwork gradient and center the cover above left-aligned metadata and a circular play action.
+- Show the album title in the top bar after the header scrolls away.
+- Use numbered rows with playback indicators, a highlighted current track and the shared queue menu.
+- Build and tests skipped at the user's request. Layout not visually verified.
+
+## Task 117 — Reveal truncated titles on the album screen
+
+**Status:** DONE
+
+- Tap an ellipsized album or track title to show it in a long system toast.
+- Keep playback taps on the rest of the track row and on titles that fit.
+- Build and tests skipped at the user's request. Layout not visually verified.
+
+## Task 118 — Reuse queue notifications for album and track titles
+
+**Status:** DONE
+
+- Route truncated titles through the shared message host as multiline text without a status icon.
+- Keep horizontal swipe dismissal and the existing 3.5 second timeout.
+- Build and tests skipped at the user's request. Gestures not verified at runtime.
+
+## Task 119 — Align the album cover with the title and play button
+
+**Status:** DONE
+
+- Expand the square cover to the metadata row's width with matching 4 dp horizontal insets.
+- Build and tests skipped at the user's request. Layout not visually verified.
+
+## Task 120 — Use high-resolution artwork in album details
+
+**Status:** DONE
+
+- Load the larger cached cover at the displayed size. Keep the thumbnail while loading or if the larger image fails.
+- Avoid duplicate requests when both variants share a URI. Keep the gradient unchanged.
+- Build and tests skipped. Image loading not verified at runtime.
+
+## Task 121 — Switch between large and compact album layouts
+
+**Status:** DONE
+
+- Add a top-right layout switch and persist the choice across albums in DataStore. Default to the large cover.
+- Show a small cover beside metadata, exact duration and Play Album in compact mode. Reuse library rows and keep truncated titles tappable.
+- IDE inspections only. Build, tests and visual verification skipped.
+- Captured and verified the README album screenshot in large cover mode with the Low Water demo album on API 37.

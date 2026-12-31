@@ -25,10 +25,23 @@ class SettingsRepositoryImpl @Inject constructor(
 ) : SettingsRepository {
 
     private companion object {
+        val KEY_COMPACT_ALBUM = booleanPreferencesKey("compact_album_layout")
         val KEY_STARTUP_ANIMATION = booleanPreferencesKey("startup_animation_enabled")
         val KEY_VOLUME_NORMALIZATION = booleanPreferencesKey("volume_normalization_enabled")
         val KEY_LAST_TRACK_URI = stringPreferencesKey("last_playback_track_uri")
         val KEY_LAST_POSITION_MS = longPreferencesKey("last_playback_position_ms")
+    }
+
+    override val compactAlbumLayout: Flow<Boolean> = dataStore.data
+        .map { it[KEY_COMPACT_ALBUM] ?: false }
+        .catch { error ->
+            if (error !is java.io.IOException) throw error
+            emit(false)
+        }
+        .distinctUntilChanged()
+
+    override suspend fun setCompactAlbumLayout(compact: Boolean) {
+        dataStore.edit { it[KEY_COMPACT_ALBUM] = compact }
     }
 
     override val isStartupAnimationEnabled: Flow<Boolean> = dataStore.data

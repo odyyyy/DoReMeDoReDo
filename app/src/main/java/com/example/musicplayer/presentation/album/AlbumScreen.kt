@@ -1,28 +1,37 @@
 package com.example.musicplayer.presentation.album
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -54,8 +65,14 @@ import com.example.musicplayer.presentation.components.ArtworkImage
 import com.example.musicplayer.presentation.components.LocalArtworkRevision
 import com.example.musicplayer.presentation.components.MessageStatus
 import com.example.musicplayer.presentation.components.PlaybackErrorBanner
+import com.example.musicplayer.presentation.components.PlayingEqualizer
+import com.example.musicplayer.presentation.components.TrackOverflowMenu
 import com.example.musicplayer.presentation.components.TrackRow
+import com.example.musicplayer.presentation.components.TrackRowStyle
+import com.example.musicplayer.presentation.components.TruncatableTitle
 import com.example.musicplayer.presentation.components.formatDuration
+import com.example.musicplayer.presentation.components.TrackRowUi
+import com.example.musicplayer.presentation.components.artworkGradient
 import com.example.musicplayer.presentation.components.rememberTrackRowStyle
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +89,9 @@ internal fun AlbumScreen(
     onBackClicked: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: AlbumViewModel = hiltViewModel(),
+    onShowTitle: (String) -> Unit = {},
+    compact: Boolean = false,
+    onCompactChange: (Boolean) -> Unit = {},
 ) {
     val index by albumIndex.collectAsStateWithLifecycle()
     val uiState = index?.get(viewModel.albumId) ?: AlbumUiState.Loading
@@ -88,23 +108,63 @@ internal fun AlbumScreen(
     val onDismissPlaybackError = remember(viewModel) { viewModel::dismissPlaybackError }
     // Resolved once for the album's list instead of once per row.
     val rowStyle = rememberTrackRowStyle()
+    val album = (uiState as? AlbumUiState.Ready)?.album
 
     Column(
         modifier = modifier
             .fillMaxSize()
+            .artworkGradient(
+                uri = album?.artworkUri ?: album?.fullArtworkUri,
+                compact = false,
+            )
             .padding(horizontal = 16.dp),
     ) {
-        Spacer(modifier = Modifier.height(8.dp))
-
-        IconButton(onClick = onBackClicked) {
-            Icon(
-                imageVector = Icons.Rounded.ArrowBack,
-                contentDescription = "Back",
-                tint = MaterialTheme.colorScheme.onSurface,
-            )
+        val listState = rememberLazyListState()
+        val headerOffscreen by remember(listState) {
+            derivedStateOf { listState.firstVisibleItemIndex > 0 }
         }
-
-        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(
+                onClick = onBackClicked,
+                modifier = Modifier.background(Color.Black.copy(alpha = 0.22f), CircleShape),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            if (headerOffscreen && album != null) {
+                TruncatableTitle(
+                    text = album.title,
+                    onShowTitle = onShowTitle,
+                    modifier = Modifier.weight(1f).padding(start = 12.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            if (album != null) {
+                IconButton(
+                    onClick = {
+                        listState.requestScrollToItem(0)
+                        onCompactChange(!compact)
+                    },
+                    modifier = Modifier.background(Color.Black.copy(alpha = 0.22f), CircleShape),
+                ) {
+                    Icon(
+                        imageVector = if (compact) Icons.Rounded.CropSquare else Icons.AutoMirrored.Rounded.ViewList,
+                        contentDescription = if (compact) "Show large cover" else "Show compact album",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
 
         if (playbackError != null) {
             PlaybackErrorBanner(
@@ -147,38 +207,53 @@ internal fun AlbumScreen(
                     )
                 }
 
-                is AlbumUiState.Ready -> Column(modifier = Modifier.fillMaxSize()) {
-                    AlbumHeader(
-                        album = state.album,
-                        totalDurationMs = state.totalDurationMs,
-                        onPlayClicked = { viewModel.playAlbum(state.tracks) },
-                    )
+                is AlbumUiState.Ready -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    item(key = "albumHeader", contentType = "albumHeader") {
+                        AlbumHeader(
+                            album = state.album,
+                            compact = compact,
+                            onShowTitle = onShowTitle,
+                            totalDurationMs = state.totalDurationMs,
+                            onPlayClicked = { viewModel.playAlbum(state.tracks) },
+                            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                        )
+                    }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        // Key lookups include offscreen neighbours. Format only composed rows.
-                        items(
-                            count = state.tracks.size,
-                            key = { index -> state.tracks[index].uri },
-                            contentType = { "albumTrack" },
-                        ) { index ->
-                            val row = state.rows[index]
-                            // Per-row filter: a track change invalidates only the
-                            // row that stopped being current and the one that
-                            // became current, not every visible row.
-                            val rowHighlight by remember(row.uri) {
-                                derivedStateOf {
-                                    playbackHighlight.value?.takeIf { it.trackUri == row.uri }
-                                }
+                    // Key lookups include offscreen neighbours. Format only composed rows.
+                    items(
+                        count = state.tracks.size,
+                        key = { index -> state.tracks[index].uri },
+                        contentType = { "albumTrack" },
+                    ) { index ->
+                        val row = state.rows[index]
+                        // Per-row filter: a track change invalidates only the
+                        // row that stopped being current and the one that
+                        // became current, not every visible row.
+                        val rowHighlight by remember(row.uri) {
+                            derivedStateOf {
+                                playbackHighlight.value?.takeIf { it.trackUri == row.uri }
                             }
-                            val track = state.tracks[index]
+                        }
+                        val track = state.tracks[index]
+                        if (compact) {
                             TrackRow(
+                                onShowTitle = onShowTitle,
+                                row = row,
+                                style = rowStyle,
+                                isCurrent = rowHighlight != null,
+                                isPlaying = rowHighlight?.isPlaying == true,
+                                onClick = { onTrackSelected(state.tracks, index) },
+                                onPlayNext = { onPlayNext(track) },
+                                onAddToQueue = { onAddToQueue(track) },
+                            )
+                        } else {
+                            AlbumTrackRow(
+                                position = index + 1,
+                                onShowTitle = onShowTitle,
                                 row = row,
                                 style = rowStyle,
                                 isCurrent = rowHighlight != null,
@@ -197,88 +272,255 @@ internal fun AlbumScreen(
 
 @Composable
 private fun AlbumHeader(
+    compact: Boolean,
+    onShowTitle: (String) -> Unit,
     album: Album,
     totalDurationMs: Long,
     onPlayClicked: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val hasArtwork = album.artworkUri != null || album.fullArtworkUri != null
+    val thumbnail = album.artworkUri?.takeIf { it.isNotBlank() }
+    val fullArtwork = album.fullArtworkUri?.takeIf { it.isNotBlank() }
+    val hasArtwork = thumbnail != null || fullArtwork != null
     var showArtwork by rememberSaveable(album.id) { mutableStateOf(false) }
-    val artworkModifier = Modifier.size(104.dp)
+    if (showArtwork && hasArtwork) {
+        AlbumArtworkDialog(album = album, onDismiss = { showArtwork = false })
+    }
+
+    val trackLabel = if (album.trackCount == 1) "track" else "tracks"
+    if (compact) {
+        Row(
+            modifier = modifier.fillMaxWidth().padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            val cover = Modifier.size(104.dp).clip(RoundedCornerShape(12.dp))
+            ArtworkImage(
+                artworkUri = thumbnail ?: fullArtwork,
+                title = album.title,
+                modifier = if (hasArtwork) {
+                    cover.clickable(role = Role.Button, onClickLabel = "View album cover") {
+                        showArtwork = true
+                    }
+                } else cover,
+                cornerRadius = 12.dp,
+                textStyle = MaterialTheme.typography.headlineMedium,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                TruncatableTitle(
+                    text = album.title,
+                    onShowTitle = onShowTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onSurface,
+                    maxLines = 2,
+                )
+                Text(
+                    text = album.artist,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${album.trackCount} $trackLabel · ${formatDuration(totalDurationMs)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.primary,
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = onPlayClicked) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Play Album")
+                }
+            }
+        }
+        return
+    }
+
+    val coverShape = RoundedCornerShape(16.dp)
+    val artworkModifier = Modifier
+        .padding(horizontal = 4.dp)
+        .fillMaxWidth()
+        .aspectRatio(1f)
     val coverModifier = if (hasArtwork) {
         artworkModifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(coverShape)
             .clickable(role = Role.Button, onClickLabel = "View album cover") { showArtwork = true }
     } else {
         artworkModifier
     }
 
-    if (showArtwork && hasArtwork) {
-        AlbumArtworkDialog(album = album, onDismiss = { showArtwork = false })
-    }
-
-    Row(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        ArtworkImage(
-            artworkUri = album.artworkUri ?: album.fullArtworkUri,
-            title = album.title,
-            modifier = coverModifier,
-            cornerRadius = 12.dp,
-            textStyle = MaterialTheme.typography.headlineMedium,
-        )
+        Box(modifier = coverModifier) {
+            // Keep the preview on failure and release it once the larger cover is ready.
+            key(fullArtwork, thumbnail, LocalArtworkRevision.current) {
+                var fullReady by remember { mutableStateOf(false) }
+                if (!fullReady) {
+                    ArtworkImage(
+                        artworkUri = thumbnail ?: fullArtwork,
+                        title = album.title,
+                        modifier = Modifier.matchParentSize(),
+                        cornerRadius = 16.dp,
+                        textStyle = MaterialTheme.typography.displaySmall,
+                    )
+                }
+                if (fullArtwork != null && thumbnail != null && fullArtwork != thumbnail) {
+                    AsyncImage(
+                        model = fullArtwork,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize(),
+                        onSuccess = { fullReady = true },
+                        onError = { fullReady = false },
+                    )
+                }
+            }
+        }
 
-        Spacer(modifier = Modifier.width(16.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = album.title,
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            Spacer(modifier = Modifier.height(2.dp))
-
-            Text(
-                text = album.artist,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Text(
-                text = "${album.trackCount} tracks · ${formatDuration(totalDurationMs)}",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.primary.copy(alpha = 0.85f),
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Button(
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                TruncatableTitle(
+                    text = album.title,
+                    onShowTitle = onShowTitle,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onSurface,
+                    maxLines = 2,
+                )
+                Text(
+                    text = album.artist,
+                    modifier = Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            FilledIconButton(
                 onClick = onPlayClicked,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary,
-                ),
+                modifier = Modifier.size(60.dp),
+                shape = CircleShape,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+                    contentDescription = "Play",
+                    modifier = Modifier.size(36.dp),
                 )
-
-                Spacer(modifier = Modifier.width(6.dp))
-
-                Text("Play Album")
             }
         }
+
+        val minutes = totalDurationMs / 60_000
+        val duration = when {
+            minutes >= 60 -> "${minutes / 60} hr ${minutes % 60} min"
+            minutes > 0 -> "$minutes min"
+            else -> "${totalDurationMs / 1_000} sec"
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "${album.trackCount} $trackLabel",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.onSurface,
+            )
+            Text(
+                text = duration,
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(top = 10.dp),
+            color = colors.onSurface.copy(alpha = 0.12f),
+        )
+    }
+}
+
+@Composable
+private fun AlbumTrackRow(
+    onShowTitle: (String) -> Unit,
+    position: Int,
+    row: TrackRowUi,
+    style: TrackRowStyle,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isCurrent) style.badgeBackground else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.width(40.dp), contentAlignment = Alignment.Center) {
+            when {
+                isPlaying -> PlayingEqualizer(style.accentColor, Modifier.size(18.dp))
+                isCurrent -> Icon(
+                    imageVector = Icons.Rounded.Pause,
+                    contentDescription = "Paused",
+                    tint = style.accentColor,
+                    modifier = Modifier.size(20.dp),
+                )
+                else -> Text(
+                    text = position.toString(),
+                    style = style.durationStyle,
+                    color = style.subtitleColor,
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f).padding(start = 4.dp, end = 12.dp)) {
+            TruncatableTitle(
+                text = row.title,
+                onShowTitle = onShowTitle,
+                style = style.titleStyle,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isCurrent) style.currentTitleColor else style.titleColor,
+                maxLines = 1,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = row.artist,
+                    style = style.subtitleStyle,
+                    color = style.subtitleColor,
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (row.format.isNotBlank()) {
+                    Text(
+                        text = "  ·  ${row.format}",
+                        style = style.badgeStyle,
+                        color = style.subtitleColor,
+                    )
+                }
+            }
+        }
+        Text(
+            text = row.durationLabel,
+            style = style.durationStyle,
+            color = style.durationColor,
+            modifier = Modifier.padding(end = 4.dp),
+        )
+        TrackOverflowMenu(
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            iconTint = style.subtitleColor,
+        )
     }
 }
 

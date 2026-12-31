@@ -82,6 +82,19 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    val compactAlbumLayout = settingsRepository.compactAlbumLayout
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    fun setCompactAlbumLayout(compact: Boolean) {
+        viewModelScope.launch {
+            try {
+                settingsRepository.setCompactAlbumLayout(compact)
+            } catch (e: java.io.IOException) {
+                userMessages.showError("Couldn't save the album layout")
+            }
+        }
+    }
+
     val isStartupAnimationEnabled: StateFlow<Boolean> = settingsRepository.isStartupAnimationEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 

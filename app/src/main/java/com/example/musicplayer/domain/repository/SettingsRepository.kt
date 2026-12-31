@@ -7,6 +7,9 @@ import kotlinx.coroutines.flow.Flow
  * Repository for managing application playback and general settings.
  */
 interface SettingsRepository {
+    val compactAlbumLayout: Flow<Boolean>
+    suspend fun setCompactAlbumLayout(compact: Boolean)
+
     val isStartupAnimationEnabled: Flow<Boolean>
     suspend fun setStartupAnimationEnabled(enabled: Boolean)
 

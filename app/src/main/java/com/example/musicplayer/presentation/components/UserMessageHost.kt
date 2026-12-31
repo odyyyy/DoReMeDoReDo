@@ -116,7 +116,7 @@ fun UserMessageHost(
     }
 }
 
-/** One success or failure card with an icon, sized for a thumb swipe. */
+/** Information is shown as plain text, action feedback also has a status icon. */
 @Composable
 private fun UserMessageCard(message: UserMessage) {
     val colors = MaterialTheme.colorScheme
@@ -140,11 +140,13 @@ private fun UserMessageCard(message: UserMessage) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = if (isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
-                contentDescription = null,
-                tint = accentColor,
-            )
+            if (message.kind != UserMessageKind.INFO) {
+                Icon(
+                    imageVector = if (isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = accentColor,
+                )
+            }
 
             Text(
                 text = message.text,

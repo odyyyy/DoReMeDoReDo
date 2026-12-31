@@ -515,8 +515,12 @@ fun AppNavigation(
                 ) {
                     DestinationSurface(bottomInset = albumBottomInset) {
                         CompositionLocalProvider(LocalEqualizerVisible provides !albumOverlayVisible) {
+                            val compact by libraryViewModel.compactAlbumLayout.collectAsStateWithLifecycle()
                             AlbumScreen(
                                 albumIndex = libraryViewModel.albumIndex,
+                                compact = compact,
+                                onCompactChange = libraryViewModel::setCompactAlbumLayout,
+                                onShowTitle = userMessages::showInfo,
                                 onBackClicked = { navController.popBackStack() },
                             )
                         }

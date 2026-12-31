@@ -106,6 +106,8 @@ class ScanCoordinatorTest {
             }
         }
         val settings = object : SettingsRepository {
+            override val compactAlbumLayout = flowOf(false)
+            override suspend fun setCompactAlbumLayout(compact: Boolean) = Unit
             override val isStartupAnimationEnabled = flowOf(true)
             override suspend fun setStartupAnimationEnabled(enabled: Boolean) = Unit
             override val isVolumeNormalizationEnabled = flowOf(true)

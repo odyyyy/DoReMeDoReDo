@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 
 /** Visual severity of a transient user message. */
 enum class UserMessageKind {
+    INFO,
     SUCCESS,
     ERROR,
 }
@@ -17,7 +18,7 @@ enum class UserMessageKind {
  * One short-lived piece of feedback shown as a dismissible popup.
  *
  * @property text Message body. Kept plain so it can be rendered anywhere.
- * @property kind Whether the action succeeded or failed.
+ * @property kind How the popup presents this message.
  */
 data class UserMessage(
     val text: String,
@@ -48,6 +49,10 @@ class UserMessageBus @Inject constructor() {
 
     /** Messages to display. Hot flow: collection starts when the UI appears. */
     val messages: SharedFlow<UserMessage> = _messages.asSharedFlow()
+
+    fun showInfo(text: String) {
+        _messages.tryEmit(UserMessage(text = text, kind = UserMessageKind.INFO))
+    }
 
     /** Reports that an action completed successfully. */
     fun showSuccess(text: String) {
